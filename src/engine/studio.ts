@@ -1,0 +1,809 @@
+import { clampFrame, cropInto, cropSize, guessFocus } from './photo';
+import { GenClient } from './client';
+import { Compositor, growTime, type Poke, type Scene, type View } from './compositor';
+import { createGfx, preferWebGL } from './gfx';
+import { rasterText, textKey } from './text';
+import { STRIDE, type Atlas, type GenParams, type TileSet } from './types';
+import { genKey, type Frame, type Settings } from '../state/settings';
+import { useStore } from '../state/store';
+
+export const isTouch = matchMedia('(pointer: coarse)').matches;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const NO_TILES: TileSet = { aspect: 1, repeats: [1] };
+
+interface Rub {
+  src: Uint32Array;
+  out: Uint32Array<ArrayBuffer>;
+  F: Float32Array;
+  /** Float view of `src`; slot 2 is a stroke's half length. */
+  sizes: Float32Array;
+  starts: Uint32Array;
+  next: Uint32Array;
+  items: Uint32Array;
+  cols: number;
+  rows: number;
+  taken: Uint8Array;
+  count: number;
+  uploaded: number;
+  clock: number;
+  filling: number;
+}
+
+interface Spring { x: number; y: number; r: number; s: number; v: number; held: boolean }
+
+/** Owns the picture on screen: generation, playback, view, and every gesture on the canvas. */
+export class Studio {
+  private comp: Compositor | null = null;
+  private client = new GenClient();
+  private canvas: HTMLCanvasElement | null = null;
+  private source: HTMLCanvasElement | null = null;
+  readonly crop = document.createElement('canvas');
+  scene: Scene | null = null;
+  tiles: TileSet = NO_TILES;
+
+  private atlases = new Map<string, { atlas: Atlas; tiles: TileSet }>();
+  private raf = 0;
+  private last = 0;
+  private time = 0;
+  private speed = 1;
+  private playing = false;
+  private comparing = false;
+  private framing = false;
+  private lastDraw = 0;
+
+  private fit: View = { s: 1, ox: 0, oy: 0 };
+  view: View = { s: 1, ox: 0, oy: 0 };
+  private glide: { from: View; to: View; t: number } | null = null;
+  private gesturing = false;
+  private settle = 0;
+  private dpr = 1;
+  private inset = { top: 0, right: 0, bottom: 0, left: 0 };
+
+  private pointers = new Map<number, { x: number; y: number; x0: number; y0: number; t0: number }>();
+  private pinch: { d: number; x: number; y: number } | null = null;
+  private moved = false;
+  private lastTap = { t: 0, x: 0, y: 0 };
+  private rub: Rub | null = null;
+  private springs = new Map<number, Spring>();
+
+  private genBusy = false;
+  private genAgain: { play: boolean } | null = null;
+  private genSeen = '';
+  private video: HTMLVideoElement | null = null;
+  private mirror = false;
+  private frameListeners = new Set<() => void>();
+  private cropListeners = new Set<() => void>();
+  private unsub: () => void;
+  onRemount: (() => void) | null = null;
+
+  constructor() {
+    this.unsub = useStore.subscribe((s, p) => {
+      if (s.frame !== p.frame && !this.framing) this.applyFrame(false);
+      if (s.settings !== p.settings) this.onSettings(s.settings, s.presetId !== p.presetId || s.settings.mode !== p.settings.mode);
+      if (s.tool !== p.tool && !s.live) this.onTool(s.tool);
+    });
+  }
+
+  // ---- setup -------------------------------------------------------------
+
+  async attach(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const gfx = await createGfx(canvas);
+    if (this.canvas !== canvas) return gfx.destroy();
+    this.comp = new Compositor(gfx);
+    gfx.onLost = () => {
+      // The GPU went away. Start over on a fresh canvas with the safer renderer.
+      preferWebGL();
+      this.detach();
+      this.onRemount?.();
+    };
+    useStore.getState().ui({ backend: gfx.backend });
+    this.layout();
+    if (this.crop.width > 1 && this.source) gfx.setPhoto(this.crop);
+    if (this.scene) this.comp.setScene(this.scene);
+    this.request();
+  }
+
+  detach() {
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    this.comp?.destroy();
+    this.comp = null;
+    this.canvas = null;
+  }
+
+  dispose() {
+    this.detach();
+    this.stopLive();
+    this.unsub();
+    this.client.dispose();
+  }
+
+  onFrame(f: () => void) {
+    this.frameListeners.add(f);
+    return () => void this.frameListeners.delete(f);
+  }
+  onCrop(f: () => void) {
+    this.cropListeners.add(f);
+    return () => void this.cropListeners.delete(f);
+  }
+
+  // ---- photo -------------------------------------------------------------
+
+  setPhoto(src: HTMLCanvasElement, sample = false) {
+    this.source = src;
+    const st = useStore.getState();
+    useStore.setState({ frame: { ...st.frame, zoom: 1, x: 0.5, y: 0.5, turns: 0, flip: false }, isSample: sample });
+    this.applyFrame(true);
+  }
+
+  private applyFrame(play: boolean) {
+    if (!this.source) return;
+    cropInto(this.crop, this.source, useStore.getState().frame);
+    this.comp?.gfx.setPhoto(this.crop);
+    const ctx = this.crop.getContext('2d', { willReadFrequently: true })!;
+    void this.client.photo(ctx.getImageData(0, 0, this.crop.width, this.crop.height)).catch(() => {});
+    const focus = guessFocus(this.crop);
+    this.genSeen = '';
+    useStore.setState((s) => ({ settings: { ...s.settings, focus } }));
+    this.regenerate(play);
+    this.cropListeners.forEach((f) => f());
+  }
+
+  // ---- generation --------------------------------------------------------
+
+  private onSettings(s: Settings, fresh: boolean) {
+    this.comp?.invalidate();
+    if (this.scene && !this.rub) this.scene.duration = s.seconds;
+    if (genKey(s) !== this.genSeen) this.regenerate(fresh);
+    else {
+      if (fresh) this.play();
+      this.request();
+    }
+  }
+
+  private async atlasFor(s: Settings) {
+    const key = s.mode === 'paint' ? `brush:${s.brush}` : textKey(s.text, s.font);
+    let hit = this.atlases.get(key);
+    if (!hit) {
+      if (s.mode === 'paint') hit = { atlas: await this.client.brush(s.brush), tiles: NO_TILES };
+      else {
+        const p = await rasterText(s.text, s.font);
+        hit = { atlas: await this.client.text(p.key, p.width, p.height, p.layers), tiles: p.tiles };
+      }
+      this.atlases.set(key, hit);
+      if (this.atlases.size > 8) this.atlases.delete(this.atlases.keys().next().value!);
+    }
+    return hit;
+  }
+
+  /** Runs one job at a time and always finishes on the newest settings. */
+  private async regenerate(play: boolean) {
+    const live = useStore.getState().live;
+    if (!this.source && !live) return;
+    this.genSeen = genKey(useStore.getState().settings);
+    if (this.genBusy) {
+      this.genAgain = { play: play || !!this.genAgain?.play };
+      return;
+    }
+    this.genBusy = true;
+    useStore.getState().ui({ busy: true });
+    try {
+      const s = useStore.getState().settings;
+      const { atlas, tiles } = await this.atlasFor(s);
+      const aspect = this.crop.width / this.crop.height;
+      const params: GenParams = {
+        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: s.focus, live,
+        brush: s.brush, strokes: s.strokes, size: s.size, loose: s.loose,
+        words: s.words, layout: s.layout, tiles,
+      };
+      const r = await this.client.generate(params);
+      // Skip results that no longer match the screen (mode or camera changed meanwhile).
+      const now = useStore.getState();
+      if (now.live === live && now.settings.mode === s.mode) {
+        this.rub = null;
+        this.tiles = tiles;
+        this.scene = { data: r.data, count: r.count, aspect, duration: s.seconds, atlas, live };
+        this.comp?.setScene(this.scene);
+        this.layout();
+        now.ui({ count: r.count, phrases: r.phrases, rubbing: false });
+        if (now.tool === 'rub' && !live) this.startRub();
+        else if (live) this.time = 1e6;
+        else if (play) this.play();
+        else if (!this.playing) this.time = this.end;
+        this.request();
+      }
+    } catch (e) {
+      console.error(e);
+      useStore.getState().ui({ notice: 'Something went wrong while painting. Try another style.' });
+    } finally {
+      this.genBusy = false;
+      const again = this.genAgain;
+      this.genAgain = null;
+      if (again) void this.regenerate(again.play);
+      else useStore.getState().ui({ busy: false });
+    }
+  }
+
+  // ---- playback ----------------------------------------------------------
+
+  private get end() {
+    return (this.scene?.duration ?? 1) + growTime(useStore.getState().settings);
+  }
+  get progress() {
+    return this.scene ? Math.min(1, this.time / this.end) : 0;
+  }
+
+  play() {
+    if (!this.scene || this.scene.live) return;
+    if (this.rub) this.endRub();
+    if (reducedMotion.matches) {
+      this.time = this.end;
+      return this.request();
+    }
+    this.time = 0;
+    this.resume();
+  }
+
+  /** Continue, or start again from the beginning when finished. */
+  resume() {
+    if (!this.scene || this.rub) return;
+    if (this.time >= this.end) this.time = 0;
+    this.playing = true;
+    this.speed = 1;
+    useStore.getState().ui({ playing: true });
+    this.request();
+  }
+  pause() {
+    this.playing = false;
+    useStore.getState().ui({ playing: false });
+  }
+  seek(p: number) {
+    if (this.rub) return;
+    this.pause();
+    this.time = p * this.end;
+    this.request();
+  }
+
+  compare(on: boolean) {
+    this.comparing = on;
+    this.request();
+  }
+
+  request() {
+    if (!this.raf) this.raf = requestAnimationFrame(this.tick);
+  }
+
+  private tick = (now: number) => {
+    this.raf = 0;
+    if (!this.comp) return;
+    const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
+    this.last = now;
+    let more = false;
+    const s = useStore.getState().settings;
+
+    if (this.playing) {
+      this.time += dt * this.speed;
+      if (this.time >= this.end) {
+        this.time = this.end;
+        this.pause();
+      } else more = true;
+    }
+    if (this.rub) more = this.stepRub(dt) || more;
+    if (this.glide) {
+      const g = this.glide;
+      g.t = Math.min(1, g.t + dt / 0.28);
+      const e = 1 - Math.pow(1 - g.t, 3);
+      // Interpolate scale geometrically so zooming feels even.
+      const sc = g.from.s * Math.pow(g.to.s / g.from.s, e);
+      const k = Math.abs(g.to.s - g.from.s) < 1e-3 ? e : (sc - g.from.s) / (g.to.s - g.from.s);
+      this.view = { s: sc, ox: g.from.ox + (g.to.ox - g.from.ox) * k, oy: g.from.oy + (g.to.oy - g.from.oy) * k };
+      if (g.t >= 1) {
+        this.view = g.to;
+        this.glide = null;
+      } else more = true;
+      this.viewChanged();
+    }
+    more = this.stepSprings(dt) || more;
+    if (this.scene?.live && this.video) {
+      this.drawVideo();
+      more = true;
+    }
+
+    const heavy = (this.scene?.count ?? 0) > 60000;
+    const moving = this.gesturing || !!this.glide;
+    // While fingers move, stretch the last picture and refresh it a few times a second.
+    const reuse = moving && (heavy || now - this.lastDraw < 90);
+    if (this.scene) {
+      if (this.comparing || this.framing) this.comp.drawPhoto(s, this.view);
+      else this.comp.draw(s, this.view, this.time, reuse);
+    }
+    if (!reuse) this.lastDraw = now;
+    this.frameListeners.forEach((f) => f());
+    if (more) this.request();
+  };
+
+  // ---- view --------------------------------------------------------------
+
+  /** Leaves room for floating controls. CSS pixels. */
+  setInset(i: typeof this.inset) {
+    this.inset = i;
+    this.layout();
+  }
+
+  layout() {
+    const c = this.canvas;
+    if (!c || !this.comp) return;
+    const r = c.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    const cap = Math.sqrt((isTouch ? 3.2e6 : 6e6) / (r.width * r.height));
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2, cap);
+    const W = Math.round(r.width * this.dpr);
+    const H = Math.round(r.height * this.dpr);
+    if (W !== this.comp.width || H !== this.comp.height) this.comp.resize(W, H);
+    const A = this.scene?.aspect ?? (this.crop.width / this.crop.height || 1);
+    const i = this.inset;
+    const w = r.width - i.left - i.right;
+    const h = r.height - i.top - i.bottom;
+    const s = Math.max(10, Math.min(h, w / A)) * this.dpr;
+    const fit = {
+      s,
+      ox: Math.round((i.left + w / 2) * this.dpr - (s * A) / 2),
+      oy: Math.round((i.top + h / 2) * this.dpr - s / 2),
+    };
+    const zoomed = this.view.s > this.fit.s * 1.02 && this.fit.s > 1;
+    if (zoomed) {
+      const k = this.view.s / this.fit.s;
+      const cx = (W / 2 - this.view.ox) / this.view.s;
+      const cy = (H / 2 - this.view.oy) / this.view.s;
+      this.view = { s: s * k, ox: W / 2 - cx * s * k, oy: H / 2 - cy * s * k };
+    } else {
+      this.glide = null;
+      this.view = fit;
+    }
+    this.fit = fit;
+    this.viewChanged();
+    this.request();
+  }
+
+  /** Where the art sits on screen, in CSS pixels. */
+  get rect() {
+    const A = this.scene?.aspect ?? 1;
+    const d = this.dpr;
+    return { x: this.view.ox / d, y: this.view.oy / d, w: (this.view.s * A) / d, h: this.view.s / d };
+  }
+
+  private viewChanged() {
+    const zoomed = this.view.s > this.fit.s * 1.02;
+    if (zoomed !== useStore.getState().zoomed) useStore.getState().ui({ zoomed });
+  }
+
+  private get maxZoom() {
+    const s = useStore.getState().settings;
+    return s.mode === 'words' ? Math.max(12, Math.sqrt(s.words) / 5) : 12;
+  }
+
+  private zoomAt(x: number, y: number, k: number) {
+    const min = this.fit.s * 0.7;
+    const max = this.fit.s * this.maxZoom;
+    const s = Math.min(max, Math.max(min, this.view.s * k));
+    k = s / this.view.s;
+    this.view = { s, ox: x - (x - this.view.ox) * k, oy: y - (y - this.view.oy) * k };
+    this.viewChanged();
+  }
+
+  resetView() {
+    this.glideTo(this.fit);
+  }
+
+  private glideTo(to: View) {
+    this.glide = { from: { ...this.view }, to: { ...to }, t: 0 };
+    this.request();
+  }
+
+  /** Spring back when the picture was pulled too far away. */
+  private rest() {
+    const v = this.view;
+    const A = this.scene?.aspect ?? 1;
+    if (v.s <= this.fit.s * 1.02) return this.glideTo(this.fit);
+    const W = this.comp?.width ?? 1;
+    const H = this.comp?.height ?? 1;
+    const w = v.s * A;
+    const m = Math.min(W, H) * 0.25;
+    const ox = Math.min(W - m, Math.max(m - w, v.ox));
+    const oy = Math.min(H - m, Math.max(m - v.s, v.oy));
+    if (ox !== v.ox || oy !== v.oy) this.glideTo({ s: v.s, ox, oy });
+    else this.request();
+  }
+
+  // ---- gestures ----------------------------------------------------------
+
+  private toPx(e: { clientX: number; clientY: number }) {
+    const r = this.canvas!.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * this.dpr, y: (e.clientY - r.top) * this.dpr };
+  }
+  private toArt(p: { x: number; y: number }) {
+    return { x: (p.x - this.view.ox) / this.view.s, y: (p.y - this.view.oy) / this.view.s };
+  }
+
+  private get gestureMode(): 'frame' | 'look' | 'rub' | 'poke' {
+    const s = useStore.getState();
+    if (s.live) return 'poke';
+    return s.tab === 'frame' ? 'frame' : s.tool;
+  }
+
+  pointerDown(e: PointerEvent) {
+    if (!this.scene || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    this.canvas!.setPointerCapture(e.pointerId);
+    const p = this.toPx(e);
+    this.pointers.set(e.pointerId, { ...p, x0: p.x, y0: p.y, t0: e.timeStamp });
+    this.glide = null;
+    if (this.pointers.size === 1) this.moved = false;
+    const mode = this.gestureMode;
+    if (mode === 'poke') return this.pokeDown(e.pointerId, p);
+    if (this.pointers.size === 2) this.startPinch();
+    else if (this.pointers.size === 1 && mode === 'rub') this.rubAt(p, p);
+  }
+
+  pointerMove(e: PointerEvent) {
+    const p = this.pointers.get(e.pointerId);
+    if (!p) return;
+    const q = this.toPx(e);
+    const from = { x: p.x, y: p.y };
+    p.x = q.x;
+    p.y = q.y;
+    if (Math.hypot(q.x - p.x0, q.y - p.y0) > 6 * this.dpr) this.moved = true;
+    const mode = this.gestureMode;
+    if (mode === 'poke') {
+      const s = this.springs.get(e.pointerId);
+      if (s) Object.assign(s, this.toArt(q));
+      return this.request();
+    }
+    if (this.pointers.size >= 2) return this.movePinch(mode === 'frame');
+    if (!this.moved && mode !== 'rub') return;
+    if (mode === 'rub') return this.rubAt(from, q);
+    if (mode === 'frame') return this.moveFrame(q.x - from.x, q.y - from.y, 1);
+    // Panning only makes sense once zoomed in.
+    if (!useStore.getState().zoomed) return;
+    this.gesturing = true;
+    this.view = { ...this.view, ox: this.view.ox + q.x - from.x, oy: this.view.oy + q.y - from.y };
+    this.request();
+  }
+
+  pointerUp(e: PointerEvent) {
+    const p = this.pointers.get(e.pointerId);
+    if (!p) return;
+    this.pointers.delete(e.pointerId);
+    const spring = this.springs.get(e.pointerId);
+    if (spring) spring.held = false;
+    this.pinch = null;
+    if (this.pointers.size >= 2) this.startPinch();
+    if (this.pointers.size > 0) return this.request();
+
+    if (this.framing) this.endFrame();
+    const wasMoving = this.gesturing;
+    this.gesturing = false;
+    if (wasMoving) this.rest();
+    const mode = this.gestureMode;
+    if (!this.moved && (mode === 'look' || mode === 'rub') && e.type === 'pointerup') {
+      const t = this.lastTap;
+      if (mode === 'look' && e.timeStamp - t.t < 320 && Math.hypot(p.x - t.x, p.y - t.y) < 40 * this.dpr) {
+        this.lastTap = { t: 0, x: 0, y: 0 };
+        this.toggleZoom(p.x, p.y);
+      } else this.lastTap = { t: e.timeStamp, x: p.x, y: p.y };
+    }
+    this.request();
+  }
+
+  private toggleZoom(x: number, y: number) {
+    if (useStore.getState().zoomed) return this.resetView();
+    const start = this.view;
+    this.zoomAt(x, y, 3.5);
+    const to = this.view;
+    this.view = start;
+    this.glideTo(to);
+  }
+
+  zoomBy(k: number) {
+    if (!this.comp) return;
+    const start = this.view;
+    this.zoomAt(this.comp.width / 2, this.comp.height / 2, k);
+    const to = this.view.s <= this.fit.s * 1.02 ? this.fit : this.view;
+    this.view = start;
+    this.glideTo(to);
+  }
+
+  private startPinch() {
+    const [a, b] = [...this.pointers.values()];
+    this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  }
+
+  private movePinch(frame: boolean) {
+    const g = this.pinch;
+    if (!g) return;
+    this.moved = true;
+    const [a, b] = [...this.pointers.values()];
+    const d = Math.max(8, Math.hypot(a.x - b.x, a.y - b.y));
+    const x = (a.x + b.x) / 2;
+    const y = (a.y + b.y) / 2;
+    if (frame) this.moveFrame(x - g.x, y - g.y, d / g.d);
+    else {
+      this.gesturing = true;
+      this.view = { ...this.view, ox: this.view.ox + x - g.x, oy: this.view.oy + y - g.y };
+      this.zoomAt(x, y, d / g.d);
+    }
+    this.pinch = { d, x, y };
+    this.request();
+  }
+
+  wheel(e: WheelEvent) {
+    if (!this.scene) return;
+    e.preventDefault();
+    const p = this.toPx(e);
+    const mouse = e.deltaMode !== 0 || (Math.abs(e.deltaY) >= 80 && e.deltaX === 0);
+    const k = Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : mouse ? 0.0022 : 0.005));
+    if (this.gestureMode === 'frame') {
+      this.moveFrame(0, 0, k);
+      clearTimeout(this.settle);
+      this.settle = window.setTimeout(() => this.endFrame(), 220);
+      return;
+    }
+    this.glide = null;
+    this.gesturing = true;
+    if (e.ctrlKey || mouse || !useStore.getState().zoomed) this.zoomAt(p.x, p.y, k);
+    else this.view = { ...this.view, ox: this.view.ox - e.deltaX * this.dpr, oy: this.view.oy - e.deltaY * this.dpr };
+    this.request();
+    clearTimeout(this.settle);
+    this.settle = window.setTimeout(() => {
+      this.gesturing = false;
+      this.rest();
+    }, 160);
+  }
+
+  // ---- framing -----------------------------------------------------------
+
+  private moveFrame(dx: number, dy: number, k: number) {
+    if (!this.source) return;
+    this.framing = true;
+    const f = useStore.getState().frame;
+    const [cw, ch] = cropSize(this.source, f);
+    const w = this.view.s * (this.scene?.aspect ?? 1);
+    const next: Frame = clampFrame(this.source, {
+      ...f,
+      zoom: f.zoom * k,
+      x: f.x - (dx / w) * cw,
+      y: f.y - (dy / this.view.s) * ch,
+    });
+    useStore.getState().reframe({ zoom: next.zoom, x: next.x, y: next.y });
+    cropInto(this.crop, this.source, next);
+    this.comp?.gfx.setPhoto(this.crop);
+    this.request();
+  }
+
+  private endFrame() {
+    if (!this.framing) return;
+    this.framing = false;
+    this.applyFrame(false);
+  }
+
+  // ---- poke: push the paint around and let it spring back ------------------
+
+  private pokeDown(id: number, p: { x: number; y: number }) {
+    if (this.springs.size >= 4) return;
+    this.springs.set(id, { ...this.toArt(p), r: 0.11 * (this.fit.s / this.view.s) ** 0.6, s: 0, v: 0, held: true });
+    this.request();
+  }
+
+  private stepSprings(dt: number) {
+    if (!this.springs.size) {
+      if (this.comp?.pokes.length) {
+        this.comp.pokes = [];
+        this.comp.invalidate();
+      }
+      return false;
+    }
+    const pokes: Poke[] = [];
+    for (const [id, s] of this.springs) {
+      const steps = 4;
+      for (let i = 0; i < steps; i++) {
+        const h = dt / steps;
+        s.v += ((s.held ? 0.13 : 0) - s.s) * 190 * h;
+        s.v *= Math.exp(-(s.held ? 13 : 7) * h);
+        s.s += s.v * h;
+      }
+      if (!s.held && Math.abs(s.s) < 0.0008 && Math.abs(s.v) < 0.01) this.springs.delete(id);
+      else pokes.push({ x: s.x, y: s.y, r: s.r, s: s.s || 1e-6 });
+    }
+    if (this.comp) this.comp.pokes = pokes;
+    return true;
+  }
+
+  // ---- rub: paint it with your finger --------------------------------------
+
+  private onTool(tool: string) {
+    if (tool === 'rub') this.startRub();
+    else if (this.rub) this.fillRub();
+  }
+
+  startRub() {
+    const sc = this.scene;
+    if (!sc || sc.live || !this.comp) return;
+    this.pause();
+    const n = sc.count;
+    const src = new Uint32Array(sc.data);
+    const F = new Float32Array(sc.data);
+    const rows = 40;
+    const cols = Math.max(1, Math.ceil(rows * sc.aspect));
+    const cell = (i: number) => {
+      const x = Math.min(cols - 1, Math.max(0, Math.floor((F[i * 8] / sc.aspect) * cols)));
+      const y = Math.min(rows - 1, Math.max(0, Math.floor(F[i * 8 + 1] * rows)));
+      return y * cols + x;
+    };
+    const starts = new Uint32Array(cols * rows + 1);
+    for (let i = 0; i < n; i++) starts[cell(i) + 1]++;
+    for (let i = 0; i < cols * rows; i++) starts[i + 1] += starts[i];
+    const fill = starts.slice(0, -1);
+    const items = new Uint32Array(n);
+    // Index order inside a cell is coarse to fine, so more rubbing brings more detail.
+    for (let i = 0; i < n; i++) items[fill[cell(i)]++] = i;
+    const buf = new ArrayBuffer(n * STRIDE);
+    this.rub = {
+      src, out: new Uint32Array(buf), F: new Float32Array(buf), sizes: F, starts, next: starts.slice(0, -1), items,
+      cols, rows, taken: new Uint8Array(n), count: 0, uploaded: 0, clock: 0, filling: 0,
+    };
+    this.scene = { ...sc, data: buf, count: 0, duration: 1 };
+    this.time = 0;
+    this.comp.setScene(this.scene, n);
+    useStore.getState().ui({ rubbing: true });
+    this.request();
+  }
+
+  private take(r: Rub, i: number) {
+    if (r.taken[i]) return;
+    r.taken[i] = 1;
+    r.out.set(r.src.subarray(i * 8, i * 8 + 8), r.count * 8);
+    r.F[r.count * 8 + 4] = r.clock;
+    r.count++;
+  }
+
+  private rubAt(a: { x: number; y: number }, b: { x: number; y: number }) {
+    const r = this.rub;
+    if (!r || r.filling) return;
+    const p0 = this.toArt(a);
+    const p1 = this.toArt(b);
+    const A = this.scene!.aspect;
+    const rad = 0.085 * Math.pow(this.fit.s / this.view.s, 0.8);
+    const steps = Math.min(24, Math.ceil(Math.hypot(p1.x - p0.x, p1.y - p0.y) / (rad * 0.4)) || 1);
+    const cw = A / r.cols;
+    const ch = 1 / r.rows;
+    const size = r.sizes;
+    for (let k = 1; k <= steps; k++) {
+      const x = p0.x + ((p1.x - p0.x) * k) / steps;
+      const y = p0.y + ((p1.y - p0.y) * k) / steps;
+      const far = rad * 2.4;
+      for (let j = Math.max(0, Math.floor((y - far) / ch)); j <= Math.min(r.rows - 1, Math.floor((y + far) / ch)); j++) {
+        for (let i = Math.max(0, Math.floor((x - far) / cw)); i <= Math.min(r.cols - 1, Math.floor((x + far) / cw)); i++) {
+          const d = Math.hypot((i + 0.5) * cw - x, (j + 0.5) * ch - y) / rad;
+          if (d > 2.4) continue;
+          const c = j * r.cols + i;
+          // Big strokes nearby that reach under the finger go down first. Otherwise they
+          // would land later, on top of detail that is already finished.
+          while (r.next[c] < r.starts[c + 1] && size[r.items[r.next[c]] * 8 + 2] > Math.max(0.35, d - 1) * rad)
+            this.take(r, r.items[r.next[c]++]);
+          if (d > 1) continue;
+          const all = r.starts[c + 1] - r.starts[c];
+          const n = Math.ceil(all * 0.1 * (1 - d * 0.6));
+          for (let q = 0; q < n && r.next[c] < r.starts[c + 1]; q++) this.take(r, r.items[r.next[c]++]);
+        }
+      }
+    }
+    this.request();
+  }
+
+  /** Let the studio finish whatever the finger did not reach. */
+  fillRub() {
+    if (this.rub && !this.rub.filling) {
+      this.rub.filling = 1e-6;
+      this.request();
+    }
+  }
+
+  private stepRub(dt: number) {
+    const r = this.rub!;
+    const n = r.taken.length;
+    // The clock only runs while something happens, so replays have no dead time.
+    const active = r.count < n && (this.pointers.size > 0 || r.filling > 0);
+    // Continue from what is on screen, so freshly laid strokes never un-grow.
+    if (active) r.clock = Math.max(r.clock, this.time) + dt;
+    const settling = r.count > 0 && this.time < r.clock + 0.8;
+    if (r.filling && active) {
+      const to = Math.min(n, Math.ceil(((r.filling += dt) / 2.2) * n));
+      for (let i = Math.floor(((r.filling - dt) / 2.2) * n); i < to; i++) if (i >= 0) this.take(r, i);
+    }
+    this.time = active ? r.clock : this.time + dt;
+    if (r.count > r.uploaded) {
+      this.comp!.gfx.patchInstances(r.uploaded, r.out.subarray(r.uploaded * 8, r.count * 8));
+      r.uploaded = r.count;
+      this.scene!.count = r.count;
+    }
+    if (r.count >= n && !settling) {
+      this.endRub();
+      return false;
+    }
+    return active || settling;
+  }
+
+  /** Turn the finger painting into a normal scene, so it can be replayed and exported. */
+  private endRub() {
+    const r = this.rub;
+    if (!r || !this.scene) return;
+    for (let i = 0; i < r.taken.length; i++) this.take(r, i);
+    const len = Math.max(0.5, r.clock);
+    for (let i = 0; i < r.count; i++) r.F[i * 8 + 4] = Math.min(1, r.F[i * 8 + 4] / len);
+    this.rub = null;
+    this.scene = { ...this.scene, count: r.count, duration: useStore.getState().settings.seconds };
+    this.comp?.setScene(this.scene);
+    this.time = this.end;
+    useStore.getState().ui({ rubbing: false, ...(useStore.getState().tool === 'rub' ? { tool: 'look' } : {}) });
+    this.request();
+  }
+
+  // ---- camera ------------------------------------------------------------
+
+  startLive(video: HTMLVideoElement, mirror: boolean) {
+    this.video = video;
+    this.mirror = mirror;
+    this.rub = null;
+    this.pause();
+    this.drawVideo();
+    useStore.getState().ui({ live: true, tool: 'look' });
+    void this.regenerate(false);
+  }
+
+  stopLive() {
+    if (!this.video) return;
+    this.video = null;
+    useStore.getState().ui({ live: false });
+    if (this.source) this.applyFrame(false);
+  }
+
+  /** The camera frame as a full-size photo. */
+  capture(): HTMLCanvasElement | null {
+    const v = this.video;
+    if (!v?.videoWidth) return null;
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    const ctx = c.getContext('2d')!;
+    if (this.mirror) {
+      ctx.translate(c.width, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(v, 0, 0);
+    return c;
+  }
+
+  private drawVideo() {
+    const v = this.video!;
+    if (!v.videoWidth) return;
+    const A = v.videoWidth / v.videoHeight;
+    // Small on purpose: strokes only need average colours, and uploads stay cheap.
+    const H = Math.round(A > 1 ? 320 / A : 320);
+    const W = Math.round(H * A);
+    const c = this.crop;
+    if (c.width !== W || c.height !== H) {
+      const first = !this.scene?.live;
+      c.width = W;
+      c.height = H;
+      if (!first) void this.regenerate(false);
+    }
+    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+    ctx.setTransform(this.mirror ? -1 : 1, 0, 0, 1, this.mirror ? W : 0, 0);
+    ctx.drawImage(v, 0, 0, W, H);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.comp?.gfx.setPhoto(c);
+  }
+}
+
+export const studio = new Studio();
+if (import.meta.env.DEV) (window as unknown as { studio: Studio }).studio = studio;

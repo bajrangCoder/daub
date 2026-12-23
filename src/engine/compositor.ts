@@ -1,0 +1,166 @@
+import type { Settings } from '../state/settings';
+import type { Gfx } from './gfx';
+import { STRIDE, type Atlas } from './types';
+
+/** Art to pixels: px = art * s + (ox, oy). */
+export interface View { s: number; ox: number; oy: number }
+
+export interface Scene {
+  data: ArrayBuffer;
+  count: number;
+  aspect: number;
+  /** Seconds from first to last stroke. */
+  duration: number;
+  atlas: Atlas;
+  live: boolean;
+}
+
+export interface Poke { x: number; y: number; r: number; s: number }
+
+const INKS = { photo: 0, map: 1, ink: 2, rainbow: 3, mix: 4 } as const;
+
+export function rgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+export function growTime(s: Settings) {
+  return s.mode === 'words' ? 0.7 : 0.4;
+}
+
+/**
+ * Turns a scene, a look and a moment in time into pixels. Finished strokes are kept in an
+ * offscreen layer, so a frame of animation only costs the strokes moving right now.
+ */
+export class Compositor {
+  private u = new Float32Array(new ArrayBuffer(256));
+  private births: Float32Array = new Float32Array(0);
+  private layerCount = -1;
+  private layerView: View = { s: 1, ox: 0, oy: 0 };
+  private atlasKey = '';
+  width = 1;
+  height = 1;
+  scene: Scene | null = null;
+  pokes: Poke[] = [];
+
+  constructor(readonly gfx: Gfx) {}
+
+  resize(w: number, h: number) {
+    this.gfx.resize(w, h);
+    this.width = w;
+    this.height = h;
+    this.invalidate();
+  }
+
+  setScene(scene: Scene, capacity = 0) {
+    this.scene = scene;
+    this.births = new Float32Array(scene.data);
+    if (scene.atlas.key !== this.atlasKey) {
+      this.gfx.setAtlas(scene.atlas);
+      this.atlasKey = scene.atlas.key;
+    }
+    this.gfx.setInstances(scene.data, capacity);
+    this.invalidate();
+  }
+
+  /** The finished layer no longer matches: rebuild it on the next draw. */
+  invalidate() {
+    this.layerCount = -1;
+  }
+
+  /** Number of strokes born at or before `t` (births ascend). */
+  private bornBy(t: number) {
+    let lo = 0;
+    let hi = this.scene!.count;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.births[mid * (STRIDE / 4) + 4] <= t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  private fill(look: Settings, v: View, t: number, photoOnly: boolean) {
+    const { u, width: W, height: H } = this;
+    const sc = this.scene!;
+    const words = look.mode === 'words';
+    const stamp = look.brush === 'dot' || look.brush === 'heart' || look.brush === 'splat';
+    const bg = rgb(look.bg);
+    const light = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 > 0.5;
+    const dur = Math.max(0.01, sc.duration);
+    u.set([(2 * v.s) / W, (-2 * v.s) / H, (2 * v.ox) / W - 1, 1 - (2 * v.oy) / H], 0);
+    u.set([t / dur, growTime(look) / dur, words ? 1 : 0, stamp ? 1 : 0], 4);
+    u.set([W, H, sc.aspect, v.s], 8);
+    u.set([look.relief, (look.weight - 0.5) * 0.5, sc.live ? 1 : 0, light ? 1 : 0], 12);
+    if (photoOnly) u.set([1, 1, 1, 0], 16);
+    else u.set([look.light * (words && !light ? 1.6 : 1), look.contrast, look.sat, INKS[look.ink]], 16);
+    u.set([...rgb(look.c1), 1, ...rgb(look.c2), 1, ...rgb(look.c3), 1], 20);
+    u.set([...bg, look.clear ? 0 : 1], 32);
+    const long = Math.max(1, sc.aspect);
+    u.set([look.focus[0] * sc.aspect, look.focus[1], long * (0.74 - look.spot * 0.34), photoOnly ? 0 : look.spot], 36);
+    u.set([photoOnly ? 1 : look.peek, 1, 0, 0], 40);
+    const L = this.layerView;
+    const k = L.s / v.s;
+    u.set([k, L.ox - v.ox * k, L.oy - v.oy * k, 0], 44);
+    for (let i = 0; i < 4; i++) {
+      const p = this.pokes[i];
+      u.set(p ? [p.x, p.y, p.r, p.s] : [0, 0, 1, 0], 48 + i * 4);
+    }
+  }
+
+  private scissor(v: View): [number, number, number, number] {
+    const x0 = Math.max(0, Math.round(v.ox));
+    const y0 = Math.max(0, Math.round(v.oy));
+    const x1 = Math.min(this.width, Math.round(v.ox + v.s * this.scene!.aspect));
+    const y1 = Math.min(this.height, Math.round(v.oy + v.s));
+    return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
+  }
+
+  /** `reuse` stretches the finished layer to a new view instead of redrawing it (mid-gesture). */
+  draw(look: Settings, v: View, t: number, reuse = false) {
+    const sc = this.scene;
+    if (!sc) return;
+    const { gfx, u } = this;
+    const scissor = this.scissor(v);
+    const L = this.layerView;
+    if (sc.live || this.pokes.length) {
+      this.fill(look, v, t, false);
+      gfx.pass({ target: 'screen', clear: true, backdrop: true, blit: false, first: 0, count: this.bornBy(t / sc.duration), scissor }, u);
+      return;
+    }
+    const moved = L.s !== v.s || L.ox !== v.ox || L.oy !== v.oy;
+    if (moved && !(reuse && this.layerCount >= 0)) this.layerCount = -1;
+    const done = this.bornBy((t - growTime(look)) / sc.duration);
+    const born = this.bornBy(t / sc.duration);
+    if (done < this.layerCount) this.layerCount = -1;
+    if (this.layerCount < 0) {
+      this.layerView = { ...v };
+      this.fill(look, v, t, false);
+      gfx.pass({ target: 'layer', clear: true, backdrop: true, blit: false, first: 0, count: done, scissor }, u);
+      this.layerCount = done;
+    } else if (done > this.layerCount && !moved) {
+      this.fill(look, v, t, false);
+      gfx.pass({ target: 'layer', clear: false, backdrop: false, blit: false, first: this.layerCount, count: done - this.layerCount, scissor }, u);
+      this.layerCount = done;
+    }
+    this.fill(look, v, t, false);
+    gfx.pass({ target: 'screen', clear: true, backdrop: false, blit: true, first: this.layerCount, count: born - this.layerCount, scissor }, u);
+  }
+
+  /** One full-quality picture straight to the canvas, for stills. */
+  drawFinal(look: Settings, v: View) {
+    if (!this.scene) return;
+    this.fill(look, v, 1e6, false);
+    this.gfx.pass({ target: 'screen', clear: true, backdrop: true, blit: false, first: 0, count: this.scene.count, scissor: this.scissor(v) }, this.u);
+  }
+
+  drawPhoto(look: Settings, v: View) {
+    if (!this.scene) return;
+    this.fill(look, v, 0, true);
+    this.gfx.pass({ target: 'screen', clear: true, backdrop: true, blit: false, first: 0, count: 0, scissor: this.scissor(v) }, this.u);
+  }
+
+  destroy() {
+    this.gfx.destroy();
+  }
+}
