@@ -5,7 +5,7 @@
  *  16  f32        birth, 0..1 of the timeline (ascending with index)
  *  20  snorm16x2  angle / PI, bend
  *  24  unorm8x4   colour sampled from the photo
- *  28  unorm8x4   atlas layer, random seed, used page width, unused
+ *  28  unorm8x4   atlas layer, random seed, page width used, page start
  */
 export const STRIDE = 32;
 
@@ -29,11 +29,16 @@ export interface TileSet {
   /** Mosaic tiles repeat their phrase until all share this aspect ratio. */
   aspect: number;
   repeats: number[];
-  /** Running text (flow, rows): one page per word, with its own aspect. */
+  /** Running text (flow, rows): the aspect of each word. */
   own: number[];
   /** Share of the page width each tile really uses. */
   span: number[];
-  /** Running text: each phrase as a list of page numbers. */
+  /** Where on its page each tile begins, and which page that is. */
+  start: number[];
+  /** Words from scripts that put no space between words, such as Chinese or Thai. */
+  joined?: boolean[];
+  page: number[];
+  /** Running text: each phrase as a list of tiles. */
   phrases: number[][];
 }
 

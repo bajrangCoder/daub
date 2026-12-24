@@ -62,6 +62,8 @@ export class Compositor {
   height = 1;
   scene: Scene | null = null;
   pokes: Poke[] = [];
+  /** Photo view: fade whatever the cut-out leaves away. */
+  masking = false;
 
   constructor(readonly gfx: Gfx) {}
 
@@ -120,7 +122,7 @@ export class Compositor {
     const cut = look.cut && gfx.hasMask && !photoOnly;
     // While the camera is close, the words stand alone in the dark; the glow behind comes later.
     const glow = look.close > 1.001 && !sc.live ? Math.min(1, Math.max(0, (t / dur - 0.45) / 0.55)) : 1;
-    u.set([photoOnly ? 1 : look.peek * glow, look.grain, words ? 1 : look.opacity, cut ? 1 : 0], 40);
+    u.set([photoOnly ? 1 : look.peek * glow, look.grain, words ? look.faint : look.opacity, cut ? 1 : this.masking && photoOnly && gfx.hasMask ? 0.86 : 0], 40);
     const L = this.layerView;
     const k = L.s / v.s;
     u.set([k, L.ox - v.ox * k, L.oy - v.oy * k, look.through], 44);

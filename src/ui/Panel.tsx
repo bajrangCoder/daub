@@ -1,44 +1,68 @@
-import { Crop, FlipHorizontal2, ImagePlus, Redo2, RotateCw, Share, Shuffle, SlidersHorizontal, Undo2 } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { Brush, Crop, Eraser, FlipHorizontal2, ImageIcon, ImagePlus, Redo2, RotateCw, Share, Shuffle, SlidersHorizontal, Undo2, WandSparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { BrushId, LayoutId, MoveId, OrderId } from '../engine/types';
-import { isTouch } from '../engine/studio';
-import { FONTS, FORMATS, FRAME0, isLight, LOOKS, MOODS, type FontId, type FormatId } from '../state/settings';
-import { useStore } from '../state/store';
+import { isTouch, studio } from '../engine/studio';
+import { FONTS, FORMATS, FRAME0, isLight, LETTERS, LOOKS, MOODS, type FontId, type FormatId, type Look } from '../state/settings';
+import { isGift, useStore } from '../state/store';
 import { Choices, Slider, Swatch, Toggle } from './Controls';
 
 export function Panel({ onPick }: { onPick: () => void }) {
   const panel = useStore((s) => s.panel);
+  const gift = useStore(isGift);
+  const live = useStore((s) => s.live);
   return (
-    <section className="panel" data-panel={panel} aria-label="Looks and settings">
-      {panel === 'looks' && <Looks onPick={onPick} />}
+    <section className="panel" data-panel={gift && !live && panel === 'looks' ? 'gift' : panel} aria-label="Looks and settings">
+      {panel === 'looks' && (gift && !live ? <Gift onPick={onPick} /> : <Looks onPick={onPick} />)}
+      {panel === 'mask' && <CutOut />}
       {panel === 'adjust' && <Adjust />}
       {panel === 'crop' && <CropPanel />}
     </section>
   );
 }
 
-function Looks({ onPick }: { onPick: () => void }) {
+/** A strip of looks, each painted from the person's own photo. */
+function Strip({ looks }: { looks: Look[] }) {
   const lookId = useStore((s) => s.lookId);
-  const words = useStore((s) => s.settings.mode === 'words');
-  const text = useStore((s) => s.settings.text);
   const thumbs = useStore((s) => s.thumbs);
-  const isSample = useStore((s) => s.isSample);
-  const live = useStore((s) => s.live);
-  const { pickLook, edit, ui } = useStore.getState();
+  const { pickLook } = useStore.getState();
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     strip.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
   }, [lookId]);
   return (
+    <div className="looks" ref={strip}>
+      {looks.map((l) => (
+        <button key={l.id} type="button" className="look" aria-pressed={l.id === lookId} onClick={() => pickLook(l.id)}>
+          <span style={{ backgroundColor: l.settings.bg, backgroundImage: thumbs[l.id] && `url(${thumbs[l.id]})` }} />
+          {l.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const PAINTED = LOOKS.filter((l) => l.settings.mode === 'paint');
+const WRITTEN = LOOKS.filter((l) => l.settings.mode === 'words' && !l.gift);
+const GIFTS = LOOKS.filter((l) => l.gift);
+
+function Looks({ onPick }: { onPick: () => void }) {
+  const words = useStore((s) => s.settings.mode === 'words');
+  const text = useStore((s) => s.settings.text);
+  const live = useStore((s) => s.live);
+  const [tab, setTab] = useState(words);
+  const { edit } = useStore.getState();
+  // Undo can bring back a look from the other tab.
+  useEffect(() => setTab(words), [words]);
+  return (
     <>
-      <div className="looks" ref={strip}>
-        {LOOKS.map((l) => (
-          <button key={l.id} type="button" className="look" aria-pressed={l.id === lookId} onClick={() => pickLook(l.id)}>
-            <span style={{ backgroundColor: l.settings.bg, backgroundImage: thumbs[l.id] && `url(${thumbs[l.id]})` }} />
-            {l.name}
-          </button>
-        ))}
+      <div className="bar">
+        <div className="tabs" role="group" aria-label="Kind of look">
+          <button type="button" aria-pressed={!tab} onClick={() => setTab(false)}>Painted</button>
+          <button type="button" aria-pressed={tab} onClick={() => setTab(true)}>Written</button>
+        </div>
+        {!live && <Background />}
       </div>
+      <Strip looks={tab ? WRITTEN : PAINTED} />
       {words && (
         <label className="say">
           <span>Written with</span>
@@ -48,17 +72,130 @@ function Looks({ onPick }: { onPick: () => void }) {
           />
         </label>
       )}
-      {!live && (
-        <div className="foot">
-          <button type="button" className="quiet" onClick={() => ui({ panel: 'adjust' })}><SlidersHorizontal /> Adjust</button>
-          <button type="button" className="quiet" onClick={() => ui({ panel: 'crop' })}><Crop /> Crop</button>
-          {isSample ? (
-            <button type="button" className="primary" onClick={onPick}><ImagePlus /> Use your photo</button>
-          ) : (
-            <button type="button" className="primary" onClick={() => ui({ saving: true })}><Share /> Save</button>
-          )}
-        </div>
+      {!live && <Foot onPick={onPick} />}
+    </>
+  );
+}
+
+/** One tap between the whole photo and just the person, with the brush right beside it. */
+function Background() {
+  const person = useStore((s) => s.person);
+  const cut = useStore((s) => s.settings.cut);
+  const { edit, ui } = useStore.getState();
+  const shown = !cut || !person;
+  const fix = () => ui({ panel: 'mask', rub: false });
+  return (
+    <div className="bg">
+      {!shown && <button type="button" className="icon" aria-label="Fix the cut-out" title="Fix the cut-out" onClick={fix}><Brush /></button>}
+      <button
+        type="button" className="chip" aria-pressed={shown} title={shown ? 'Hide the background' : 'Show the background'}
+        onClick={() => (person ? edit({ cut: !cut }) : fix())}
+      ><ImageIcon /> Background</button>
+    </div>
+  );
+}
+
+function Foot({ onPick }: { onPick: () => void }) {
+  const isSample = useStore((s) => s.isSample);
+  const { ui } = useStore.getState();
+  return (
+    <div className="foot">
+      <button type="button" className="quiet" onClick={() => ui({ panel: 'adjust' })}><SlidersHorizontal /> Adjust</button>
+      <button type="button" className="quiet" onClick={() => ui({ panel: 'crop' })}><Crop /> Crop</button>
+      {isSample ? (
+        <button type="button" className="primary" onClick={onPick}><ImagePlus /> Use your photo</button>
+      ) : (
+        <button type="button" className="primary" onClick={() => ui({ saving: true })}><Share /> Save</button>
       )}
+    </div>
+  );
+}
+
+const MIN_WORDS = 900;
+const MAX_WORDS = 14000;
+
+function Gift({ onPick }: { onPick: () => void }) {
+  const card = useStore((s) => s.card);
+  const words = useStore((s) => s.settings.words);
+  const times = useStore((s) => s.phrases);
+  const before = useStore((s) => s.before);
+  const [letter, setLetter] = useState(card.letter);
+  const { setCard, edit, pickLook } = useStore.getState();
+  // Rewriting the whole picture on every key would fight with typing.
+  useEffect(() => {
+    if (letter === card.letter) return;
+    const t = setTimeout(() => setCard({ letter }), 500);
+    return () => clearTimeout(t);
+  }, [letter, card.letter, setCard]);
+  const latest = useRef(letter);
+  latest.current = letter;
+  useEffect(() => () => {
+    if (latest.current !== useStore.getState().card.letter) setCard({ letter: latest.current });
+  }, [setCard]);
+  // Only offer to replace words that nobody wrote.
+  const untouched = !letter.trim() || LETTERS.some((l) => l.text === letter);
+  return (
+    <>
+      <header className="panel-head">
+        <h2>Gift letter</h2>
+        <button type="button" className="secondary" onClick={() => pickLook(before)}>Leave</button>
+      </header>
+      <div className="controls gift">
+        <Strip looks={GIFTS} />
+        {untouched && (
+          <div className="row starts" role="group" aria-label="Start from">
+            {LETTERS.map((l) => (
+              <button
+                key={l.id} type="button" className="chip" aria-pressed={l.text === letter}
+                onClick={() => {
+                  setLetter(l.text);
+                  setCard({ letter: l.text, title: l.title });
+                }}
+              >{l.name}</button>
+            ))}
+          </div>
+        )}
+        <label className="field">
+          <span>Your letter <output>{times > 1 ? `written ${times} times` : ''}</output></span>
+          <textarea rows={5} value={letter} maxLength={4000} placeholder="Write it, or paste vows, a poem, a message…" onChange={(e) => setLetter(e.target.value)} onBlur={() => setCard({ letter })} />
+        </label>
+        <div className="pair">
+          <label className="field"><span>Name or title</span><input type="text" value={card.title} maxLength={48} placeholder="For Mia" onChange={(e) => setCard({ title: e.target.value })} /></label>
+          <label className="field"><span>Small line</span><input type="text" value={card.line} maxLength={70} placeholder="A date, a place" onChange={(e) => setCard({ line: e.target.value })} /></label>
+        </div>
+        <Slider label="Size of the writing" log min={MIN_WORDS} max={MAX_WORDS} value={(MIN_WORDS * MAX_WORDS) / words} onChange={(v) => edit({ words: Math.round((MIN_WORDS * MAX_WORDS) / v) })} />
+      </div>
+      <Foot onPick={onPick} />
+    </>
+  );
+}
+
+function CutOut() {
+  const tool = useStore((s) => s.maskTool);
+  const size = useStore((s) => s.maskSize);
+  const steps = useStore((s) => s.maskSteps);
+  const { ui } = useStore.getState();
+  return (
+    <>
+      <header className="panel-head">
+        <h2>Cut-out</h2>
+        <button type="button" className="icon" aria-label="Undo" title="Undo" disabled={!steps} onClick={() => studio.undoMask()}><Undo2 /></button>
+        <button type="button" className="secondary" onClick={() => ui({ panel: 'looks' })}>Done</button>
+      </header>
+      <div className="controls">
+        <div className="segments" role="group" aria-label="Brush">
+          <button type="button" aria-pressed={tool === 'keep'} onClick={() => ui({ maskTool: 'keep' })}><Brush /> Keep</button>
+          <button type="button" aria-pressed={tool === 'remove'} onClick={() => ui({ maskTool: 'remove' })}><Eraser /> Remove</button>
+        </div>
+        <p className="hint">
+          {tool === 'keep' ? 'Paint over anything you want in the picture: a person, a pet, a guitar.' : 'Paint over anything that should go.'} The brush stops at edges. Zoom in for small parts.
+        </p>
+        <Slider label="Brush size" log min={6} max={90} value={size} onChange={(maskSize) => ui({ maskSize })} />
+        <div className="row">
+          {studio.foundPerson && <button type="button" className="chip" onClick={() => studio.resetMask(true)}><WandSparkles /> Back to automatic</button>}
+          <button type="button" className="chip" onClick={() => studio.resetMask(false)}>Start empty</button>
+        </div>
+      </div>
     </>
   );
 }
@@ -95,12 +232,11 @@ const PAPER = '#f5f1e8';
 
 function Adjust() {
   const s = useStore((st) => st.settings);
-  const person = useStore((st) => st.person);
   const { edit } = useStore.getState();
   const words = s.mode === 'words';
   const mood = MOODS.find((m) => (m.colours ? s.ink === 'map' && m.colours[1] === s.c2 : s.ink === 'photo'));
   const max = words ? (s.layout === 'flow' ? 60000 : isTouch ? 400000 : 1500000) : isTouch ? 40000 : 90000;
-  const backdrop = !s.cut && person ? 'photo' : s.bg === DARK || !isLight(s.bg) ? 'dark' : 'paper';
+  const backdrop = isLight(s.bg) ? 'paper' : 'dark';
   const custom = s.bg !== DARK && s.bg !== PAPER && !LOOKS.some((l) => l.settings.bg === s.bg);
   return (
     <>
@@ -123,11 +259,10 @@ function Adjust() {
           show={Math.round(words ? s.words : s.strokes).toLocaleString()} onChange={(v) => edit(words ? { words: v } : { strokes: v })}
         />
         <fieldset>
-          <legend>Background</legend>
+          <legend>Paper</legend>
           <div className="row">
-            <button type="button" className="chip" aria-pressed={backdrop === 'dark'} onClick={() => edit({ cut: true, bg: DARK, grain: 0 })}>Dark</button>
-            <button type="button" className="chip" aria-pressed={backdrop === 'paper'} onClick={() => edit({ cut: true, bg: PAPER, grain: 0.05 })}>Paper</button>
-            {person && <button type="button" className="chip" aria-pressed={backdrop === 'photo'} onClick={() => edit({ cut: false })}>From photo</button>}
+            <button type="button" className="chip" aria-pressed={backdrop === 'dark'} onClick={() => edit({ bg: DARK, grain: 0 })}>Dark</button>
+            <button type="button" className="chip" aria-pressed={backdrop === 'paper'} onClick={() => edit({ bg: PAPER, grain: 0.05 })}>Paper</button>
             <label className="swatch any" aria-label="Any background colour" data-on={custom || undefined} style={custom ? { background: s.bg } : undefined}>
               <input type="color" value={s.bg} onChange={(e) => edit({ bg: e.target.value })} />
             </label>

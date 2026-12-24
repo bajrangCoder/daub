@@ -1,4 +1,4 @@
-import { isRunning, LOOKS } from '../state/settings';
+import { LOOKS, textKind } from '../state/settings';
 import { useStore } from '../state/store';
 import { GenClient } from './client';
 import { Compositor } from './compositor';
@@ -60,14 +60,15 @@ export class Thumbs {
     const mask = person ? cut(this.mask, studio.cropMask) : null;
     comp.gfx.setPhoto(this.crop, person ? this.mask : null);
     await this.client.photo(photo, mask);
-    for (const { id, settings: s } of LOOKS) {
+    for (const { id, settings: own } of LOOKS) {
+      const s = { ...own, cut: settings.cut };
       if (run !== this.run) return;
-      const key = s.mode === 'paint' ? s.brush : s.font + s.text + isRunning(s);
+      const key = s.mode === 'paint' ? s.brush : s.font + s.text + textKind(s);
       let a = this.atlases.get(key);
       if (!a) {
         if (s.mode === 'paint') a = { atlas: await this.client.brush(s.brush), tiles: NO_TILES };
         else {
-          const t = await rasterText(s.text, s.font, isRunning(s));
+          const t = await rasterText(s.text, s.font, textKind(s));
           a = { atlas: await this.client.text(t.key, t.width, t.height, t.layers), tiles: t.tiles };
         }
         this.atlases.set(key, a);

@@ -3,14 +3,16 @@ import { balance, clampFrame, cropInto, cropSize, guessFocus } from './photo';
 import { GenClient } from './client';
 import { Compositor, growTime, type Poke, type Scene, type View } from './compositor';
 import { createGfx, preferWebGL } from './gfx';
+import { artToPhoto, MaskBrush } from './maskbrush';
+import { posterLayout } from './poster';
 import { rasterText, textKey } from './text';
 import { STRIDE, type Atlas, type GenParams, type TileSet } from './types';
-import { genKey, isRunning, type Frame, type Settings } from '../state/settings';
-import { useStore } from '../state/store';
+import { genKey, textKind, type Frame, type Settings } from '../state/settings';
+import { isGift, useStore } from '../state/store';
 
 export const isTouch = matchMedia('(pointer: coarse)').matches;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-export const NO_TILES: TileSet = { aspect: 1, repeats: [1], own: [1], span: [1], phrases: [[0]] };
+export const NO_TILES: TileSet = { aspect: 1, repeats: [1], own: [1], span: [1], start: [0], page: [0], phrases: [[0]] };
 
 interface Rub {
   src: Uint32Array;
@@ -42,6 +44,11 @@ export class Studio {
   /** Person mask for the whole photo, and the part inside the crop. */
   private maskSource: HTMLCanvasElement | null = null;
   readonly cropMask = document.createElement('canvas');
+  /** What the automatic cut-out found, to go back to. */
+  private maskAuto: HTMLCanvasElement | null = null;
+  private brush: MaskBrush | null = null;
+  private maskMoved = false;
+  private pinched = false;
   private photoRun = 0;
   /** Laid over the stage to fade the old picture out while the new one begins. */
   ghost: HTMLCanvasElement | null = null;
@@ -79,6 +86,7 @@ export class Studio {
   private genBusy = false;
   private genAgain: { play: boolean } | null = null;
   private genSeen = '';
+  private sceneMode = useStore.getState().settings.mode;
   private video: HTMLVideoElement | null = null;
   private mirror = false;
   private frameListeners = new Set<() => void>();
@@ -90,6 +98,11 @@ export class Studio {
     this.unsub = useStore.subscribe((s, p) => {
       if (s.frame !== p.frame && !this.framing) this.applyFrame(false);
       if (s.settings !== p.settings) this.onSettings(s.settings, s.lookId !== p.lookId);
+      if (s.panel !== p.panel) {
+        if (s.panel === 'mask') this.startMask();
+        else if (p.panel === 'mask') this.finishMask();
+      }
+      if (isGift(s) !== isGift(p) || (isGift(s) && s.card !== p.card)) this.layout();
       if (s.rub !== p.rub && !s.live) {
         if (s.rub) this.startRub();
         else if (this.rub) this.fillRub();
@@ -156,7 +169,8 @@ export class Studio {
     if (run !== this.photoRun) return;
     if (this.source !== src) balance(src, mask);
     this.source = src;
-    this.maskSource = mask;
+    this.brush = null;
+    this.maskSource = this.maskAuto = mask;
     useStore.setState({
       frame: { ...frame, zoom: 1, x: 0.5, y: 0.5, turns: 0, flip: false }, isSample: sample, person: !!mask, rub: false, panel: 'looks',
     });
@@ -222,12 +236,12 @@ export class Studio {
   }
 
   private async atlasFor(s: Settings) {
-    const key = s.mode === 'paint' ? `brush:${s.brush}` : textKey(s.text, s.font, isRunning(s) && !useStore.getState().live);
+    const key = s.mode === 'paint' ? `brush:${s.brush}` : textKey(s.text, s.font, textKind(s, useStore.getState().live));
     let hit = this.atlases.get(key);
     if (!hit) {
       if (s.mode === 'paint') hit = { atlas: await this.client.brush(s.brush), tiles: NO_TILES };
       else {
-        const p = await rasterText(s.text, s.font, isRunning(s) && !useStore.getState().live);
+        const p = await rasterText(s.text, s.font, textKind(s, useStore.getState().live));
         hit = { atlas: await this.client.text(p.key, p.width, p.height, p.layers), tiles: p.tiles };
       }
       this.atlases.set(key, hit);
@@ -258,9 +272,10 @@ export class Studio {
         words: isTouch ? Math.min(s.words, 400000) : s.words, layout: s.layout, tiles,
       };
       const r = await this.client.generate(params);
-      // Skip results that no longer match the screen (mode or camera changed meanwhile).
+      // Skip results that no longer match the screen: another look, or the camera, was picked meanwhile.
       const now = useStore.getState();
-      if (now.live === live && now.settings.mode === s.mode) {
+      if (now.live === live && now.settings.mode === s.mode && (!this.genAgain?.play || !this.scene)) {
+        this.sceneMode = s.mode;
         this.rub = null;
         if (play && !live) this.fadeOut();
         this.tiles = tiles;
@@ -392,9 +407,17 @@ export class Studio {
     // Huge pictures stretch the last frame while fingers move, and refresh several times a second.
     const reuse = moving && heavy && now - this.lastDraw < 120;
     if (this.scene) {
-      if (this.comparing || this.framing) this.comp.drawPhoto(s, this.view);
-      else this.comp.draw(s, this.view, this.time, reuse);
-      this.drawn = s;
+      this.comp.masking = !!this.brush;
+      if (this.brush && this.maskMoved) {
+        this.maskMoved = false;
+        this.cropTheMask(useStore.getState().frame);
+        this.comp.gfx.setPhoto(this.crop, this.cropMask);
+      }
+      // Until the new look is ready, the old picture keeps its old look: words can't be drawn as petals.
+      const look = this.sceneMode === s.mode ? s : this.drawn;
+      if (this.comparing || this.framing || this.brush) this.comp.drawPhoto(s, this.view);
+      else this.comp.draw(look, this.view, this.time, reuse);
+      this.drawn = look;
     }
     if (!reuse) this.lastDraw = now;
     this.frameListeners.forEach((f) => f());
@@ -424,11 +447,19 @@ export class Studio {
     const w = r.width - i.left - i.right;
     const h = r.height - i.top - i.bottom;
     const s = Math.max(10, Math.min(h, w / A)) * this.dpr;
-    const fit = {
+    let fit = {
       s,
       ox: Math.round((i.left + w / 2) * this.dpr - (s * A) / 2),
       oy: Math.round((i.top + h / 2) * this.dpr - s / 2),
     };
+    const page = this.pageLayout();
+    if (page) {
+      // A gift is shown as the whole sheet, so the picture takes its place on the page.
+      const pw = Math.min(w, h / Math.SQRT2) * this.dpr;
+      const x = (i.left + w / 2) * this.dpr - pw / 2;
+      const y = (i.top + h / 2) * this.dpr - (pw * Math.SQRT2) / 2;
+      fit = { s: page.art.s * pw, ox: Math.round(x + page.art.x * pw), oy: Math.round(y + page.art.y * pw) };
+    }
     const zoomed = this.view.s > this.fit.s * 1.02 && this.fit.s > 1;
     if (zoomed) {
       const k = this.view.s / this.fit.s;
@@ -442,6 +473,20 @@ export class Studio {
     this.fit = fit;
     this.viewChanged();
     this.request();
+  }
+
+  /** The gift page around the art, or null for ordinary looks. */
+  pageLayout() {
+    const s = useStore.getState();
+    if (!isGift(s) || s.live) return null;
+    return posterLayout(this.scene?.aspect ?? (this.crop.width / this.crop.height || 1), s.card.title.trim(), s.card.line.trim());
+  }
+  /** Where that page sits on screen, in CSS pixels. */
+  get page() {
+    const l = this.pageLayout();
+    if (!l) return null;
+    const w = this.view.s / l.art.s;
+    return { x: (this.view.ox - l.art.x * w) / this.dpr, y: (this.view.oy - l.art.y * w) / this.dpr, w: w / this.dpr, l };
   }
 
   /** Where the art sits on screen, in CSS pixels. */
@@ -504,9 +549,10 @@ export class Studio {
     return { x: (p.x - this.view.ox) / this.view.s, y: (p.y - this.view.oy) / this.view.s };
   }
 
-  private get gestureMode(): 'frame' | 'look' | 'rub' {
+  private get gestureMode(): 'frame' | 'look' | 'rub' | 'mask' {
     const s = useStore.getState();
     if (s.live) return 'look';
+    if (this.brush) return 'mask';
     return s.panel === 'crop' ? 'frame' : s.rub ? 'rub' : 'look';
   }
 
@@ -521,17 +567,25 @@ export class Studio {
     const p = this.toPx(e);
     this.pointers.set(e.pointerId, { ...p, x0: p.x, y0: p.y, t0: e.timeStamp });
     this.glide = null;
-    if (this.pointers.size === 1) this.moved = false;
+    if (this.pointers.size === 1) this.moved = this.pinched = false;
     const mode = this.gestureMode;
     this.stopHold();
     if (this.pointers.size === 2) {
       for (const s of this.springs.values()) s.held = false;
+      // The first finger was the start of a pinch, not a brush stroke.
+      const first = this.pointers.values().next().value!;
+      if (mode === 'mask' && !this.pinched && (!this.moved || e.timeStamp - first.t0 < 250)) this.undoMask();
+      this.pinched = true;
       this.startPinch();
     } else if (this.pointers.size === 1 && mode === 'look' && !this.playing && !this.scene.live)
       this.hold = window.setTimeout(() => this.compare(true), 420);
     if (this.pointers.size === 2) return;
     if (this.pointers.size > 2) return;
     if (mode === 'rub') this.rubAt(p, p);
+    if (mode === 'mask') {
+      this.brush!.begin();
+      this.maskAt(p, p);
+    }
   }
 
   pointerMove(e: PointerEvent) {
@@ -545,7 +599,10 @@ export class Studio {
     if (this.moved) this.stopHold();
     const mode = this.gestureMode;
     if (this.pointers.size >= 2) return this.movePinch(mode === 'frame');
-    if (!this.moved && mode !== 'rub') return;
+    if (!this.moved && mode !== 'rub' && mode !== 'mask') return;
+    // The finger left over from a pinch doesn't paint.
+    if (this.pinched && (mode === 'mask' || mode === 'rub')) return;
+    if (mode === 'mask') return this.maskAt(from, q);
     if (mode === 'rub') return this.rubAt(from, q);
     if (mode === 'frame') return this.moveFrame(q.x - from.x, q.y - from.y, 1);
     // Zoomed in, a finger moves the picture. Otherwise it stirs the paint.
@@ -677,6 +734,89 @@ export class Studio {
     if (!this.framing) return;
     this.framing = false;
     this.applyFrame(false);
+  }
+
+  // ---- cut-out by hand -----------------------------------------------------
+
+  private startMask() {
+    if (!this.source || this.brush) return;
+    this.pause();
+    if (!this.maskSource) {
+      const k = Math.min(1, 720 / Math.max(this.source.width, this.source.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(this.source.width * k));
+      c.height = Math.max(1, Math.round(this.source.height * k));
+      const ctx = c.getContext('2d', { willReadFrequently: true })!;
+      ctx.fillRect(0, 0, c.width, c.height);
+      this.maskSource = c;
+    } else if (this.maskSource === this.maskAuto) {
+      // Paint on a copy, so the automatic cut-out can come back.
+      const c = document.createElement('canvas');
+      c.width = this.maskAuto.width;
+      c.height = this.maskAuto.height;
+      c.getContext('2d', { willReadFrequently: true })!.drawImage(this.maskAuto, 0, 0);
+      this.maskSource = c;
+    }
+    this.brush = new MaskBrush(this.maskSource, this.source);
+    this.maskChanged();
+  }
+
+  private finishMask() {
+    const b = this.brush;
+    if (!b) return;
+    this.brush = null;
+    const empty = b.cover < 0.004;
+    if (empty) this.maskSource = null;
+    const { settings, ui } = useStore.getState();
+    ui({ person: !empty, maskSteps: 0 });
+    // Someone who painted a cut-out wants to see it.
+    if (!empty && b.steps && !settings.cut) useStore.setState({ settings: { ...settings, cut: true } });
+    if (b.steps || empty) this.applyFrame(true);
+    else this.request();
+  }
+
+  private maskChanged() {
+    this.maskMoved = true;
+    useStore.getState().ui({ maskSteps: this.brush?.steps ?? 0 });
+    this.request();
+  }
+
+  private maskAt(a: { x: number; y: number }, b: { x: number; y: number }) {
+    const brush = this.brush;
+    if (!brush || !this.source) return;
+    const { frame, maskTool, maskSize } = useStore.getState();
+    const A = this.crop.width / this.crop.height;
+    const k = brush.w / this.source.width;
+    const at = (p: { x: number; y: number }) => {
+      const q = this.toArt(p);
+      return artToPhoto(this.source!, frame, q.x / A, q.y);
+    };
+    const p0 = at(a);
+    const p1 = at(b);
+    const r = Math.max(1.5, ((maskSize * this.dpr) / this.view.s) * p0.scale * k);
+    const n = Math.max(1, Math.ceil((Math.hypot(p1.x - p0.x, p1.y - p0.y) * k) / (r * 0.35)));
+    for (let i = 1; i <= n; i++) brush.dab((p0.x + ((p1.x - p0.x) * i) / n) * k, (p0.y + ((p1.y - p0.y) * i) / n) * k, r, maskTool);
+    this.maskChanged();
+  }
+
+  undoMask() {
+    this.brush?.undo();
+    this.maskChanged();
+  }
+
+  get foundPerson() {
+    return !!this.maskAuto;
+  }
+  /** Back to what was found automatically, or to an empty cut-out. */
+  resetMask(toAuto: boolean) {
+    const b = this.brush;
+    if (!b) return;
+    const auto = toAuto && this.maskAuto;
+    if (auto) {
+      const d = auto.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, b.w, b.h).data;
+      b.set(new Uint8ClampedArray(b.m.length).map((_, i) => d[i * 4]));
+    } else b.set(null);
+    this.maskChanged();
   }
 
   // ---- poke: push the paint around and let it spring back ------------------

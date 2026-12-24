@@ -151,8 +151,8 @@ export function flowWords(photo: Photo, p: GenParams): GenResult {
           if (!rect(mx, my, hx * 0.97, hy * 0.72, a, false)) break;
           placed.push([word, mx, my, hx, hy, a]);
           last = a;
-          x = mx + Math.cos(a) * (hx + size * 0.14);
-          y = my + Math.sin(a) * (hx + size * 0.14);
+          x = mx + Math.cos(a) * (hx + size * 0.05);
+          y = my + Math.sin(a) * (hx + size * 0.05);
         }
         if (placed.length < unit.length) break;
         for (const [word, mx, my, hx, hy, a] of placed) {
@@ -164,7 +164,7 @@ export function flowWords(photo: Photo, p: GenParams): GenResult {
             : p.order === 'bloom' ? zoomKey(d) + rand() * 0.02
             : p.order === 'build' ? (SIZES - 1 - k) + rand() * 0.9 + link * 0.02
             : rand();
-          out.add(mx, my, hx, hy, a, 0, img.d[i], img.d[i + 1], img.d[i + 2], word, rand(), key, p.tiles.span[word]);
+          out.add(mx, my, hx, hy, a, 0, img.d[i], img.d[i + 1], img.d[i + 2], p.tiles.page[word], rand(), key, p.tiles.span[word], p.tiles.start[word]);
           area -= 4 * hx * hy;
         }
         phrases++;
@@ -180,12 +180,13 @@ export function rowWords(photo: Photo, p: GenParams): GenResult {
   const rand = rng(p.seed);
   const img = resize(photo.px, photo.w, photo.h, 768);
   const inside = maskReader(photo, p.cut);
-  const mean = p.tiles.own.reduce((a, b) => a + b, 0) / p.tiles.own.length;
+  const all = p.tiles.phrases.flat();
+  const mean = all.reduce((a, w) => a + p.tiles.own[w], 0) / all.length;
   let room = 0;
   for (let i = 0; i < 4000; i++) room += inside(rand(), rand()) > 0.2 ? 1 : 0;
   room = Math.max(0.03, (room / 4000) * aspect);
   const lead = 0.98;
-  const rows = Math.max(12, Math.round(1 / Math.sqrt(room / (Math.min(p.words, 250000) * (mean + 0.2) * lead))));
+  const rows = Math.max(12, Math.round(1 / Math.sqrt(room / (Math.min(p.words, 250000) * (mean + 0.24) * lead))));
   const line = 1 / rows;
   const hy = line / lead / 2;
   const out = new Packer(Math.round(p.words * 1.8) + 4000);
@@ -209,10 +210,10 @@ export function rowWords(photo: Photo, p: GenParams): GenResult {
           : p.order === 'sparkle' ? rand()
           : p.order === 'build' ? zoomKey(Math.abs(y - fy) / long) + 0.05 * Math.max(0, Math.min(1, mx / aspect)) // typed outward from the eyes
           : (r + Math.max(0, Math.min(1, mx / aspect))) / rows;
-        out.add(mx, y, hx, hy, 0, 0, img.d[i], img.d[i + 1], img.d[i + 2], word, rand(), key, p.tiles.span[word]);
+        out.add(mx, y, hx, hy, 0, 0, img.d[i], img.d[i + 1], img.d[i + 2], p.tiles.page[word], rand(), key, p.tiles.span[word], p.tiles.start[word]);
         read.next();
       }
-      x = mx + hx + line * 0.2;
+      x = mx + hx + line * (p.tiles.joined?.[word] ? -0.1 : 0.24);
     }
   }
   return out.finish(Math.max(1, read.finished));

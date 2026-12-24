@@ -152,7 +152,7 @@ export function generateWords(
       : p.order === 'build' && LEVELS ? level * 0.8 + rand()
       : p.order === 'build' ? Math.floor(y * rows) / rows + (x / aspect) / rows
       : rand();
-    out.add(x + ox, y + oy, hw * k, hh * k, angle, 0, c[0], c[1], c[2], kind, rand(), nd, p.tiles.span[kind]);
+    out.add(x + ox, y + oy, hw * k, hh * k, angle, 0, c[0], c[1], c[2], p.tiles.page[kind], rand(), nd, p.tiles.span[kind], p.tiles.start[kind]);
   };
 
   const walk = (x: number, y: number, hw: number, hh: number, l: number, parent: number) => {

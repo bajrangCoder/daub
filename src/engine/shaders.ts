@@ -13,7 +13,7 @@ struct U {
   a: vec4f, b: vec4f, c: vec4f,
   bg: vec4f,     // rgb, alpha
   spot: vec4f,   // x, y, radius, amount
-  under: vec4f,  // photo amount, paper grain, stroke opacity, cut background
+  under: vec4f,  // photo amount, paper grain, stroke opacity (words: faintest ink), cut background
   blit: vec4f,   // scale, offset.xy in pixels, photo inside letters
   poke: array<vec4f, 4>, // x, y, radius, strength
 }
@@ -141,7 +141,7 @@ fn vsInstance(
   o.uv = corner * grow;
   o.col = vec4f(rgb, alpha);
   o.rot = vec2f(c, s);
-  o.misc = vec4f(e, select(ab.y, extra.z, words), round(extra.x * 255.0), hs.y * 2.0 * u.px.w);
+  o.misc = vec4f(e, select(ab.y, extra.z, words), round(extra.x * 255.0) + round(extra.w * 255.0) / 256.0, hs.y * 2.0 * u.px.w);
   return o;
 }
 
@@ -149,8 +149,9 @@ fn vsInstance(
 fn fsInstance(v: VOut) -> @location(0) vec4f {
   let words = u.time.z > 0.5;
   let y = v.uv.y + select(v.misc.y * (v.uv.x * v.uv.x - 0.33), 0.0, words);
-  let across = (v.uv.x * 0.5 + 0.5) * select(1.0, v.misc.y, words);
-  let t = textureSample(atlas, samp, vec2f(across, y * 0.5 + 0.5), i32(v.misc.z));
+  // misc.z is the page number, with the place where the word starts on it as its fraction.
+  let across = fract(v.misc.z) * 256.0 / 255.0 + (v.uv.x * 0.5 + 0.5) * select(1.0, v.misc.y, words);
+  let t = textureSample(atlas, samp, vec2f(across, y * 0.5 + 0.5), i32(floor(v.misc.z)));
   let w = max(fwidth(t.r), 0.0001);
   if (words) {
     // The photo shows through the letters, and the letters grow bolder where it needs ink.
@@ -162,7 +163,7 @@ fn fsInstance(v: VOut) -> @location(0) vec4f {
     let ink = mix(2.1, 1.0, smoothstep(3.0, 16.0, v.misc.w));
     let soft = clamp(t.g * (1.0 + bold * 3.0) * ink, 0.0, 1.0);
     var a = mix(soft, sharp, smoothstep(40.0, 90.0, v.misc.w)) * v.col.a;
-    a *= mix(1.0, g.a, u.blit.w) * smoothstep(0.4, 0.8, subject(v.at));
+    a *= mix(1.0, max(g.a, u.under.z), u.blit.w) * smoothstep(0.4, 0.8, subject(v.at));
     if (u.time.w < 0.5) { a *= smoothstep(0.0, 0.2, v.misc.x * 1.2 - (v.uv.x * 0.5 + 0.5)); }
     let rgb = mix(v.col.rgb, g.rgb, u.blit.w) * mix(t.b, 1.0, 0.25);
     return vec4f(rgb * a, a);
@@ -332,7 +333,7 @@ void main() {
   vUv = corner * grow;
   vCol = vec4(rgb, alpha);
   vRot = vec2(c, s);
-  vMisc = vec4(e, words ? extra.z : ab.y, floor(extra.x * 255.0 + 0.5), hs.y * 2.0 * u.px.w);
+  vMisc = vec4(e, words ? extra.z : ab.y, floor(extra.x * 255.0 + 0.5) + floor(extra.w * 255.0 + 0.5) / 256.0, hs.y * 2.0 * u.px.w);
 }
 `;
 
@@ -347,8 +348,8 @@ out vec4 frag;
 void main() {
   bool words = u.time.z > 0.5;
   float y = vUv.y + (words ? 0.0 : vMisc.y * (vUv.x * vUv.x - 0.33));
-  float across = (vUv.x * 0.5 + 0.5) * (words ? vMisc.y : 1.0);
-  vec4 t = texture(atlas, vec3(across, y * 0.5 + 0.5, vMisc.z));
+  float across = fract(vMisc.z) * 256.0 / 255.0 + (vUv.x * 0.5 + 0.5) * (words ? vMisc.y : 1.0);
+  vec4 t = texture(atlas, vec3(across, y * 0.5 + 0.5, floor(vMisc.z)));
   float w = max(fwidth(t.r), 0.0001);
   if (words) {
     vec4 g = grade(textureLod(photo, vAt / vec2(u.px.z, 1.0), 0.0).rgb, vAt, 0.5);
@@ -358,7 +359,7 @@ void main() {
     float ink = mix(2.1, 1.0, smoothstep(3.0, 16.0, vMisc.w));
     float soft = clamp(t.g * (1.0 + bold * 3.0) * ink, 0.0, 1.0);
     float a = mix(soft, sharp, smoothstep(40.0, 90.0, vMisc.w)) * vCol.a;
-    a *= mix(1.0, g.a, u.blit.w) * smoothstep(0.4, 0.8, subject(vAt));
+    a *= mix(1.0, max(g.a, u.under.z), u.blit.w) * smoothstep(0.4, 0.8, subject(vAt));
     if (u.time.w < 0.5) a *= smoothstep(0.0, 0.2, vMisc.x * 1.2 - (vUv.x * 0.5 + 0.5));
     frag = vec4(mix(vCol.rgb, g.rgb, u.blit.w) * mix(t.b, 1.0, 0.25) * a, a);
     return;

@@ -1,7 +1,9 @@
 import { Fingerprint, Pause, Play } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { isTouch, studio } from '../engine/studio';
-import { useStore } from '../state/store';
+import { cardInk } from '../engine/export';
+import { FONTS } from '../state/settings';
+import { isGift, useStore } from '../state/store';
 
 export function Stage() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -9,6 +11,7 @@ export function Stage() {
   const box = useRef<HTMLDivElement>(null);
   const [key, setKey] = useState(0);
   const live = useStore((s) => s.live);
+  const panel = useStore((s) => s.panel);
   const person = useStore((s) => s.person);
   const cut = useStore((s) => s.settings.cut);
 
@@ -50,22 +53,88 @@ export function Stage() {
     <main className="stage" ref={box} data-open={(person && cut) || undefined}>
       <canvas key={key} ref={canvas} aria-label="Your picture" role="img" />
       <canvas ref={ghost} className="ghost" aria-hidden="true" />
-      {!live && <Transport />}
+      <Page />
+      <Ring />
+      {!live && panel !== 'mask' && <Transport />}
       <Hint />
     </main>
   );
+}
+
+/** The sheet of paper around a gift, with the name and date in their printed places. */
+function Page() {
+  const on = useStore((s) => isGift(s) && !s.live);
+  const quiet = useStore((s) => s.rub || s.panel === 'mask');
+  const card = useStore((s) => s.card);
+  const settings = useStore((s) => s.settings);
+  const el = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!on) return;
+    const place = () => {
+      const p = studio.page;
+      const d = el.current;
+      if (!p || !d) return;
+      d.style.transform = `translate(${p.x}px, ${p.y}px)`;
+      d.style.width = `${p.w}px`;
+      // The camera is still moving until the end, so the sheet waits for it.
+      d.style.opacity = quiet || studio.progress < 0.999 ? '0' : '1';
+      const [t, l] = d.children as unknown as HTMLElement[];
+      t.style.cssText = `top:${p.l.title.y * p.w}px;font:${FONTS[settings.font].css.replace('100px', `${p.l.title.size * p.w}px`)};line-height:0`;
+      l.style.cssText = `top:${p.l.line.y * p.w}px;font-size:${p.l.line.size * p.w}px;line-height:0`;
+    };
+    place();
+    studio.request();
+    return studio.onFrame(place);
+  }, [on, quiet, card, settings.font]);
+  if (!on) return null;
+  return (
+    <div className="page" ref={el} style={{ color: cardInk(settings) }}>
+      <p>{card.title.trim()}</p>
+      <p>{card.line.trim()}</p>
+    </div>
+  );
+}
+
+/** Shows how much the cut-out brush covers. */
+function Ring() {
+  const on = useStore((s) => s.panel === 'mask');
+  const size = useStore((s) => s.maskSize);
+  const tool = useStore((s) => s.maskTool);
+  const el = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = el.current?.parentElement;
+    if (!on || !box) return;
+    const move = (e: PointerEvent) => {
+      const r = box.getBoundingClientRect();
+      const d = el.current!;
+      d.style.transform = `translate(${e.clientX - r.left}px, ${e.clientY - r.top}px)`;
+      d.style.opacity = '1';
+    };
+    const hide = () => (el.current!.style.opacity = '0');
+    box.addEventListener('pointermove', move);
+    box.addEventListener('pointerdown', move);
+    box.addEventListener('pointerleave', hide);
+    return () => {
+      box.removeEventListener('pointermove', move);
+      box.removeEventListener('pointerdown', move);
+      box.removeEventListener('pointerleave', hide);
+    };
+  }, [on]);
+  if (!on) return null;
+  return <div className="ring" ref={el} data-tool={tool} style={{ width: size * 2, height: size * 2, margin: -size }} />;
 }
 
 /** Says what a drag does, once, after the first picture is done. */
 function Hint() {
   const rub = useStore((s) => s.rub);
   const playing = useStore((s) => s.playing);
+  const calm = useStore((s) => s.panel === 'looks' && (s.rub || !isGift(s)));
   const [text, setText] = useState('');
   const told = useRef(false);
   const played = useRef(false);
   useEffect(() => {
     if (playing) played.current = true;
-    if (playing || rub || useStore.getState().panel === 'crop' || told.current || !played.current) return;
+    if (playing || rub || useStore.getState().panel !== 'looks' || isGift(useStore.getState()) || told.current || !played.current) return;
     told.current = true;
     setText(isTouch ? 'Stir it with a finger, pinch to zoom, hold to compare' : 'Drag to stir it, scroll to zoom, hold to compare');
     const t = setTimeout(() => setText(''), 4500);
@@ -80,7 +149,7 @@ function Hint() {
       setText('');
     };
   }, [rub]);
-  return <p className="bubble" role="status" data-show={!!text || undefined}>{text}</p>;
+  return <p className="bubble" role="status" data-show={(!!text && calm) || undefined}>{text}</p>;
 }
 
 function Transport() {

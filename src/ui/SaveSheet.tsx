@@ -1,18 +1,20 @@
 import { Check, Copy, Download, Share, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { canShare, download, MAX_EXPORT, renderStill, renderVideo, share, stillSize } from '../engine/export';
+import { canShare, download, MAX_EXPORT, PAPERS, renderPrint, renderStill, renderVideo, type PaperId, share, stillSize } from '../engine/export';
 import { studio } from '../engine/studio';
-import { useStore } from '../state/store';
+import { isGift, useStore } from '../state/store';
 import { Choices, Toggle } from './Controls';
 
-type Kind = 'video' | 'picture' | 'profile';
+type Kind = 'video' | 'picture' | 'print' | 'profile';
 
 /** Opens with the film already being made. Changing anything simply makes it again. */
 export function SaveSheet() {
   const dlg = useRef<HTMLDialogElement>(null);
-  const [kind, setKind] = useState<Kind>('video');
+  const [kind, setKind] = useState<Kind>(() => (isGift(useStore.getState()) ? 'print' : 'video'));
+  const [paper, setPaper] = useState<PaperId>('a4');
+  const [file, setFile] = useState<'pdf' | 'jpg'>('pdf');
   const [shape, setShape] = useState<'reel' | 'art'>('reel');
-  const [caption, setCaption] = useState('');
+  const [caption, setCaption] = useState(() => (isGift(useStore.getState()) ? useStore.getState().card.title.trim() : ''));
   const [size, setSize] = useState<'2048' | '4096' | '8192'>(MAX_EXPORT > 4096 ? '4096' : '2048');
   const [clear, setClear] = useState(false);
   const [done, setDone] = useState<{ blob: Blob; url: string; kind: Kind } | null>(null);
@@ -36,12 +38,16 @@ export function SaveSheet() {
       queue.current = queue.current.then(async () => {
         if (stop.signal.aborted) return;
         try {
+          let view: Blob | null = null;
+          const print = kind === 'print' ? await renderPrint(paper, file) : null;
+          if (print) view = print.preview;
           const blob =
-            kind === 'video'
+            print ? print.file
+            : kind === 'video'
               ? await renderVideo({ shape, caption: caption.trim(), signal: stop.signal, onProgress: (p) => !stop.signal.aborted && setProgress(p) })
               : await renderStill(kind === 'profile' ? 2048 : +size, { circle: kind === 'profile', clear, type: +size > 4096 && !clear ? 'jpg' : 'png' });
           if (stop.signal.aborted) return;
-          setDone({ blob, url: URL.createObjectURL(blob), kind });
+          setDone({ blob, url: URL.createObjectURL(view ?? blob), kind });
           setProgress(null);
         } catch (e) {
           if (stop.signal.aborted) return;
@@ -55,7 +61,7 @@ export function SaveSheet() {
       clearTimeout(start);
       stop.abort();
     };
-  }, [kind, shape, caption, size, clear]);
+  }, [kind, shape, caption, size, clear, paper, file]);
   useEffect(() => () => void (done && URL.revokeObjectURL(done.url)), [done]);
 
   const busy = progress !== null;
@@ -69,14 +75,14 @@ export function SaveSheet() {
       <div className="sheet-in">
         <header>
           <div className="segments" role="group" aria-label="What to save">
-            {([['video', 'Video'], ['picture', 'Picture'], ['profile', 'Profile pic']] as const).map(([id, label]) => (
+            {([['video', 'Video'], ['picture', 'Picture'], ['print', 'Print'], ['profile', 'Profile']] as const).map(([id, label]) => (
               <button key={id} type="button" aria-pressed={kind === id} onClick={() => setKind(id)}>{label}</button>
             ))}
           </div>
           <button type="button" className="icon" aria-label="Close" onClick={() => dlg.current?.close()}><X /></button>
         </header>
 
-        <div className="preview" data-busy={busy || undefined} data-clear={(clear && kind !== 'video') || undefined}>
+        <div className="preview" data-busy={busy || undefined} data-clear={(clear && (kind === 'picture' || kind === 'profile')) || undefined}>
           {done && fits && (kind === 'video' ? <video key={done.url} src={done.url} autoPlay loop muted playsInline /> : <img src={done.url} alt="Your finished picture" />)}
           {busy && <div className="making" role="status"><progress value={kind === 'video' ? progress : undefined} max={1} />{kind === 'video' ? 'Filming your picture…' : 'Making your picture…'}</div>}
           {error && <p className="error" role="alert">{error}</p>}
@@ -92,7 +98,13 @@ export function SaveSheet() {
         {kind === 'picture' && (
           <Choices label="Size" value={size} onChange={setSize} options={sizes.map((id) => ({ id, label: `${stillSize(+id, false).w} × ${stillSize(+id, false).h}` }))} />
         )}
-        {kind !== 'video' && <Toggle label="See-through background" on={clear} onChange={setClear} />}
+        {kind === 'print' && (
+          <>
+            <Choices label="Paper" value={paper} onChange={setPaper} options={(Object.keys(PAPERS) as PaperId[]).map((id) => ({ id, label: PAPERS[id].label }))} />
+            <Choices label="File" value={file} onChange={setFile} options={[{ id: 'pdf', label: 'PDF, exact size' }, { id: 'jpg', label: 'JPG, for photo shops' }]} />
+          </>
+        )}
+        {(kind === 'picture' || kind === 'profile') && <Toggle label="See-through background" on={clear} onChange={setClear} />}
 
         <div className="sheet-actions">
           {done && canShare(done.blob) && (

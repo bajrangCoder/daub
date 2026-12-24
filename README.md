@@ -11,12 +11,14 @@ Everything runs in the browser. Photos never leave the device.
 
 ## What it does
 
-- **Nine looks**: Petals, Oil, Threads, Watercolour and Gilded paint the photo. Handwritten, Love letter, Scarlet and Countless write it in your own words, in any language or emoji.
-- **Cut-out**: the person is separated from the background on the device, so only they get painted.
+- **Twenty looks**: twelve painted (Petals, Oil, Pencil, Blossom, Palette knife, Pop art...) and eight written in your own words, in any language or emoji (Handwritten, Neon, Newsprint, Confetti...).
+- **Gift**: a whole letter, up to 4,000 characters, written across the portrait in reading order, with a name and a small line under it. Five papers.
+- **Background**: one button keeps the whole photo or only the person. The choice sticks.
+- **Cut-out brush**: paint to keep or remove parts. It stops at edges, and works on pets and objects too.
 - **Film**: every look opens close on the face and pulls back as the picture fills in.
 - **Touch**: drag to stir the paint, pinch or double-tap to zoom, hold to see the photo, or rub to paint it yourself.
 - **Camera**: the live picture is already painted before you press the shutter.
-- **Save**: a 1080 x 1920 film with an optional caption, a picture up to 8192 px (4096 on phones), or a round profile pic.
+- **Save**: a 1080 x 1920 film with an optional caption, a picture up to 8192 px (4096 on phones), a round profile pic, or a print: A4, A3 or 8 x 10 in, as a PDF at exact size or a JPG.
 
 Colour, detail, background and film length are under Adjust. Everything else is one level down, under Fine-tune.
 
@@ -27,7 +29,7 @@ Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop a photo anywhere.
 | File | Job |
 | --- | --- |
 | `src/engine/gen/paint.ts` | Lays strokes, compares with the photo, adds smaller ones only where it is still wrong |
-| `src/engine/gen/running.ts` | Runs whole phrases along hair, jaw and folds; also the typed page |
+| `src/engine/gen/running.ts` | Runs whole phrases along hair, jaw and folds; also the typed page and gift letters |
 | `src/engine/gen/words.ts` | Splits word tiles where the photo has detail, hitting the requested count |
 | `src/engine/cutout.ts` | Finds the person (MediaPipe, served from this site); `gen/image.ts` sharpens the edge |
 | `src/engine/gen/atlas.ts` | Brush textures and word distance fields |
@@ -37,7 +39,9 @@ Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop a photo anywhere.
 | `src/state/settings.ts` | The looks. Add one here and it shows up everywhere |
 | `src/engine/compositor.ts` | Camera moves; keeps finished strokes in a layer, so a frame only draws strokes that are moving |
 | `src/engine/studio.ts` | Playback, view, gestures, camera |
-| `src/engine/export.ts` | Stills and video |
+| `src/engine/maskbrush.ts` | The cut-out brush |
+| `src/engine/poster.ts` | Gift page layout, PDF and print density |
+| `src/engine/export.ts` | Stills, prints and video |
 
 WebGPU is used when available. Otherwise, or if the GPU is lost, it uses WebGL2. Force WebGL2 with `?renderer=webgl`.
 

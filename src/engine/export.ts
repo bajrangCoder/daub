@@ -2,7 +2,9 @@ import type { Settings } from '../state/settings';
 import { useStore } from '../state/store';
 import { Compositor, growTime, type View } from './compositor';
 import { createGfx, type Backend } from './gfx';
+import { A4, pdfOf, posterLayout, withDpi } from './poster';
 import { isTouch, studio } from './studio';
+import { FONTS, isLight, lookById } from '../state/settings';
 
 async function stage(w: number, h: number) {
   const scene = studio.scene;
@@ -65,6 +67,62 @@ export async function renderStill(long: number, o: { circle: boolean; clear: boo
     comp.destroy();
   }
 }
+
+export const PAPERS = {
+  a4: { label: 'A4', mm: [210, 297] },
+  a3: { label: 'A3', mm: [297, 420] },
+  photo: { label: '8 × 10 in', mm: [203.2, 254] },
+} as const;
+export type PaperId = keyof typeof PAPERS;
+
+/** A sheet ready for a printer. `preview` is always a picture; `file` is what gets saved. */
+export async function renderPrint(paper: PaperId, type: 'pdf' | 'jpg'): Promise<{ file: Blob; preview: Blob }> {
+  const { settings, card, lookId } = useStore.getState();
+  const look = { ...settings, clear: false };
+  const { mm } = PAPERS[paper];
+  // Phones can't hold a canvas much bigger than this. It still prints sharply at arm's length.
+  const dpi = Math.min(300, Math.floor(MAX_EXPORT / (mm[1] / 25.4)));
+  const w = Math.round((mm[0] / 25.4) * dpi);
+  const h = Math.round((mm[1] / 25.4) * dpi);
+  const gift = lookById(lookId).gift;
+  const title = gift ? card.title.trim() : '';
+  const line = gift ? card.line.trim() : '';
+  const l = posterLayout(studio.scene?.aspect ?? 1, title, line, paper === 'photo' ? 1.25 : A4);
+  const { canvas, comp } = await stage(w, h);
+  try {
+    const css = FONTS[look.font].css;
+    await document.fonts.load(css, title).catch(() => []);
+    comp.drawFinal(look, { s: l.art.s * w, ox: l.art.x * w, oy: l.art.y * w });
+    const page = document.createElement('canvas');
+    page.width = w;
+    page.height = h;
+    const ctx = page.getContext('2d', { alpha: false })!;
+    ctx.fillStyle = look.bg;
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(canvas, 0, 0);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = cardInk(look);
+    if (title) {
+      ctx.font = `${css.replace('100px', `${l.title.size * w}px`)}, "Hanken Grotesk Variable", sans-serif`;
+      ctx.fillText(title, w / 2, l.title.y * w, w * 0.86);
+    }
+    if (line) {
+      ctx.font = `500 ${l.line.size * w}px "Hanken Grotesk Variable", sans-serif`;
+      ctx.globalAlpha = 0.75;
+      ctx.fillText(line, w / 2, l.line.y * w, w * 0.86);
+    }
+    const jpg = await new Promise<Blob | null>((ok) => page.toBlob(ok, 'image/jpeg', 0.94));
+    if (!jpg) throw new Error('This page is too big for this device. Try A4.');
+    const preview = await withDpi(jpg, dpi);
+    return { preview, file: type === 'pdf' ? await pdfOf(jpg, [w, h], [...mm]) : preview };
+  } finally {
+    comp.destroy();
+  }
+}
+
+/** Colour of the name and date: the ink itself on paper, the lightest tone on dark. */
+export const cardInk = (s: Settings) => (isLight(s.bg) ? (s.ink === 'photo' ? '#2a1c18' : s.c1) : s.ink === 'map' ? s.c3 : '#f6f1ea');
 
 export interface VideoOptions {
   shape: 'reel' | 'art';

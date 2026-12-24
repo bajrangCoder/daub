@@ -1,17 +1,18 @@
-import { Camera, ImagePlus, X } from 'lucide-react';
+import { Camera, Gift, ImagePlus, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadCutout } from './engine/cutout';
 import { readPhoto } from './engine/photo';
 import { studio } from './engine/studio';
 import { Thumbs } from './engine/thumbs';
-import { isLight } from './state/settings';
-import { useStore } from './state/store';
+import { isLight, LOOKS } from './state/settings';
+import { isGift, useStore } from './state/store';
 import { CameraView } from './ui/CameraView';
 import { Panel } from './ui/Panel';
 import { SaveSheet } from './ui/SaveSheet';
 import { Stage } from './ui/Stage';
 
 let started = false;
+const GIFT = LOOKS.find((l) => l.gift)!.id;
 
 export function App() {
   const file = useRef<HTMLInputElement>(null);
@@ -21,6 +22,7 @@ export function App() {
   const notice = useStore((s) => s.notice);
   const saving = useStore((s) => s.saving);
   const working = useStore((s) => s.working);
+  const gift = useStore(isGift);
   const { ui } = useStore.getState();
 
   const open = useCallback(async (f: Blob | null | undefined) => {
@@ -41,6 +43,9 @@ export function App() {
     started = true;
     const thumbs = new Thumbs();
     studio.onCrop(thumbs.refresh);
+    useStore.subscribe((s, p) => {
+      if (s.settings.cut !== p.settings.cut && s.person) thumbs.refresh();
+    });
     const get = (n: string) => fetch(`${import.meta.env.BASE_URL}samples/${n}`).then((r) => r.blob()).then(readPhoto);
     void Promise.all([get('portrait.jpg'), get('portrait-mask.png')])
       .then(([photo, mask]) => {
@@ -67,12 +72,13 @@ export function App() {
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       const s = useStore.getState();
-      if (el.matches('input[type=text]') || s.saving) return;
+      if (el.matches('input[type=text], textarea') || s.saving) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        if (e.shiftKey) s.redo();
+        if (s.panel === 'mask') studio.undoMask();
+        else if (e.shiftKey) s.redo();
         else s.undo();
-      } else if (e.key === ' ' && !el.closest('button, input, summary')) {
+      } else if (e.key === ' ' && s.panel !== 'mask' && !el.closest('button, input, summary')) {
         e.preventDefault();
         if (s.playing) studio.pause();
         else studio.resume();
@@ -104,6 +110,9 @@ export function App() {
       <header className="top">
         <h1>Daub</h1>
         <span className="working" data-on={working ? '' : undefined} role="status">{working}</span>
+        {!gift && !camera && (
+          <button type="button" className="quiet" onClick={() => { ui({ panel: 'looks' }); useStore.getState().pickLook(GIFT); }}><Gift /> Gift</button>
+        )}
         <button type="button" className="icon" aria-label="Open camera" title="Camera" disabled={camera} onClick={() => setCamera(true)}><Camera /></button>
         <button type="button" className="icon" aria-label="Choose a photo" title="Choose a photo" onClick={pick}><ImagePlus /></button>
       </header>
