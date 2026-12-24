@@ -1,5 +1,6 @@
 import type { GenParams, GenResult } from '../types';
-import { blur, edgeDir, resize, rng, tensor, type Rgb } from './image';
+import { maskReader, resize, rng, type Photo, type Rgb } from './image';
+import { flowWords, rowWords, zoomKey } from './running';
 import { Packer } from './pack';
 
 /** Summed-area tables: average colour and contrast of any box in constant time. */
@@ -63,9 +64,12 @@ class Sums {
 }
 
 export function generateWords(
-  photo: { w: number; h: number; px: Uint8ClampedArray },
+  photo: Photo,
   p: GenParams,
 ): GenResult {
+  if (!p.live && p.layout === 'flow') return flowWords(photo, p);
+  if (!p.live && p.layout === 'rows') return rowWords(photo, p);
+  const inside = maskReader(photo, p.cut && !p.live);
   const { aspect } = p;
   const A = p.tiles.aspect;
   const kinds = p.tiles.repeats.length;
@@ -124,9 +128,11 @@ export function generateWords(
   }
 
   const out = new Packer(Math.round(Math.max(target, rows * (cols + 1)) * 1.15) + 64);
-  const flow = !p.live && p.layout === 'flow' ? blur(tensor(img), img.w, img.h, 7, 3) : null;
 
   const emit = (x: number, y: number, hw: number, hh: number, level: number) => {
+    let m = 0;
+    for (let q = -1; q <= 1; q++) m = Math.max(m, inside((x + q * hw * 0.8) / aspect, y));
+    if (m < 0.06) return;
     const c = sums.box(x * sx, y * sy, hw * sx, hh * sy);
     const kind = Math.floor(rand() * kinds);
     phrases += p.tiles.repeats[kind];
@@ -134,14 +140,7 @@ export function generateWords(
     let k = 0.95;
     let ox = 0;
     let oy = 0;
-    if (flow) {
-      const px = Math.min(img.w - 1, Math.max(0, (x * sx) | 0));
-      const py = Math.min(img.h - 1, (y * sy) | 0);
-      const [vx, vy, conf] = edgeDir(flow, py * img.w + px);
-      const q = Math.max(0, 1 - conf * 1.6) * 0.5;
-      angle = 0.5 * Math.atan2(vy * conf, vx * conf + q);
-      k = 0.98;
-    } else if (p.layout === 'confetti') {
+    if (p.layout === 'confetti') {
       angle = (rand() - 0.5) * 1.1;
       k = 0.95 + rand() * 0.3;
       ox = (rand() - 0.5) * hw * 0.5;
@@ -149,11 +148,11 @@ export function generateWords(
     }
     const nd =
       p.order === 'sweep' ? y + rand() * 0.05
-      : p.order === 'bloom' ? Math.hypot(x - fx, y - fy) / long + rand() * 0.06
+      : p.order === 'bloom' ? zoomKey(Math.hypot(x - fx, y - fy) / long) + rand() * 0.02
       : p.order === 'build' && LEVELS ? level * 0.8 + rand()
       : p.order === 'build' ? Math.floor(y * rows) / rows + (x / aspect) / rows
       : rand();
-    out.add(x + ox, y + oy, hw * k, hh * k, angle, 0, c[0], c[1], c[2], kind, rand(), nd);
+    out.add(x + ox, y + oy, hw * k, hh * k, angle, 0, c[0], c[1], c[2], kind, rand(), nd, p.tiles.span[kind]);
   };
 
   const walk = (x: number, y: number, hw: number, hh: number, l: number, parent: number) => {

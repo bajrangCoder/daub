@@ -1,11 +1,14 @@
 import type { GenParams, GenResult } from '../types';
-import { blur, edgeDir, noise, resize, rng, tensor, type Rgb } from './image';
+import { bleed, blur, edgeDir, maskReader, noise, resize, rng, tensor, type Photo, type Rgb } from './image';
 import { Packer } from './pack';
 
 export const BRUSH_LAYERS = 4;
 
 /** Stroke proportions per brush, relative to the layer radius. `len` 0 = round stamp. */
 const SHAPE: Record<GenParams['brush'], { len: number; wide: number; tilt: number }> = {
+  petal: { len: 1.5, wide: 0.55, tilt: 0 },
+  thread: { len: 5.5, wide: 0.2, tilt: 0 },
+  wash: { len: 1.5, wide: 1.25, tilt: 0 },
   dab: { len: 1.75, wide: 0.6, tilt: 0 },
   oil: { len: 2.6, wide: 0.85, tilt: 0 },
   knife: { len: 1.7, wide: 1.0, tilt: 0 },
@@ -14,20 +17,31 @@ const SHAPE: Record<GenParams['brush'], { len: number; wide: number; tilt: numbe
   heart: { len: 0, wide: 1.0, tilt: 0.45 },
 };
 
+/** How far single strokes stray from the exact colour, and the finest stroke away from the face. */
+const HAND: Partial<Record<GenParams['brush'], { shade: number; fine: number }>> = {
+  petal: { shade: 0.2, fine: 0.011 },
+  thread: { shade: 0.16, fine: 0.006 },
+  oil: { shade: 0.08, fine: 0.006 },
+  wash: { shade: 0.08, fine: 0.009 },
+};
+
 /**
  * Painterly rendering: lay down big strokes, compare the painting so far with the photo,
  * then spend smaller strokes only where it is still wrong.
  */
 export function generatePaint(
-  photo: { w: number; h: number; px: Uint8ClampedArray },
+  photo: Photo,
   p: GenParams,
 ): GenResult {
   if (p.live) return livePaint(p);
   const side = p.strokes < 20000 ? 512 : p.strokes < 60000 ? 768 : 1024;
-  const img = resize(photo.px, photo.w, photo.h, side);
+  const inside = maskReader(photo, p.cut);
+  const whole = resize(photo.px, photo.w, photo.h, side);
+  const img = p.cut && photo.mask ? bleed(whole, inside) : whole;
   const { w, h } = img;
   const rand = rng(p.seed);
   const shape = SHAPE[p.brush];
+  const hand = HAND[p.brush] ?? { shade: 0.06, fine: 0 };
   const out = new Packer(p.strokes);
   const unit = 1 / h;
   const grad = tensor(img);
@@ -57,6 +71,10 @@ export function generatePaint(
 
     for (let gy = 0; gy < rows; gy++) {
       for (let gx = 0; gx < cols; gx++) {
+        const d2 = (((gx + 0.5) * step - fx) ** 2 + ((gy + 0.5) * step - fy) ** 2) / (long * long * 0.02);
+        const near = Math.exp(-d2);
+        // Fine work goes to the face; elsewhere the strokes stay big enough to be seen.
+        if (R < long * hand.fine * p.size * (1 - near * 1.6)) continue;
         // Error of this cell, and the worst pixel in it.
         let sum = 0;
         let cnt = 0;
@@ -68,7 +86,7 @@ export function generatePaint(
             const i = ((y | 0) * w + (x | 0)) * 3;
             const e =
               painted[i] < 0
-                ? layer < 2 ? 2 : bare
+                ? layer < 2 ? 2 : bare + near * 1.5
                 : Math.abs(painted[i] - ref.d[i]) +
                   Math.abs(painted[i + 1] - ref.d[i + 1]) +
                   Math.abs(painted[i + 2] - ref.d[i + 2]);
@@ -83,14 +101,16 @@ export function generatePaint(
         }
         const err = sum / Math.max(1, cnt);
         if (err < threshold) continue;
+        // Only the person gets painted. A few strays past the outline let the edge dissolve.
+        const m = inside(((gx + 0.5) * step) / w, ((gy + 0.5) * step) / h);
+        if (m < 0.35 && !(layer > 0 && layer < 4 && m > 0.12 && rand() < 0.3)) continue;
         if (layer === 0) {
           bx = (gx + 0.15 + rand() * 0.7) * step;
           by = (gy + 0.15 + rand() * 0.7) * step;
         }
-        const d2 = ((bx - fx) ** 2 + (by - fy) ** 2) / (long * long * 0.05);
         cx[cn] = bx;
         cy[cn] = by;
-        ce[cn] = err * (1 + 1.5 * Math.exp(-d2));
+        ce[cn] = err * (1 + 1.5 * near);
         cn++;
       }
     }
@@ -146,6 +166,7 @@ export function generatePaint(
             const qx = x + ca * q * dir;
             const qy = y + sa * q * dir;
             if (qx < 0 || qy < 0 || qx >= w || qy >= h) break;
+            if (inside(qx / w, qy / h) < 0.3) break;
             const j = ((qy | 0) * w + (qx | 0)) * 3;
             if (Math.abs(ref.d[j] - r) + Math.abs(ref.d[j + 1] - g) + Math.abs(ref.d[j + 2] - b) > 0.26) break;
             d = q;
@@ -157,7 +178,7 @@ export function generatePaint(
         mx = x + (ca * (f - k)) / 2;
         my = y + (sa * (f - k)) / 2;
         hx = Math.max(R * 0.7, (f + k) / 2 + R * 0.35);
-        hy = Math.min(hx * 0.8, R * shape.wide * (0.8 + rand() * 0.35));
+        hy = Math.min(hx * 0.6, R * shape.wide * (0.8 + rand() * 0.35));
         const ex = Math.min(w - 1, Math.max(0, mx + ca * hx));
         const ey = Math.min(h - 1, Math.max(0, my + sa * hx));
         let turn = angleAt(ex, ey) - angle;
@@ -174,9 +195,10 @@ export function generatePaint(
         p.order === 'sweep' || p.order === 'bloom' ? nd + layer * 0.07 + rand() * 0.01
         : p.order === 'sparkle' ? layer * 0.45 + within[i]
         : layer + rank / pick.length;
+      const shade = 1 + (rand() - 0.5) * hand.shade * (R > long * 0.008 ? 1.6 : 1);
       out.add(
         mx * unit, my * unit, hx * unit, hy * unit, angle, bend,
-        r, g, b, Math.floor(rand() * BRUSH_LAYERS), rand(), key,
+        Math.min(1, r * shade), Math.min(1, g * shade), Math.min(1, b * shade), Math.floor(rand() * BRUSH_LAYERS), rand(), key,
       );
     });
     layerEnds.push(out.n);

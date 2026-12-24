@@ -46,6 +46,7 @@ function shared(device: GPUDevice): Shared {
       { binding: 1, visibility: both, sampler: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
       { binding: 3, visibility: both, texture: {} },
+      { binding: 4, visibility: both, texture: {} },
     ],
   });
   const tex = device.createBindGroupLayout({
@@ -97,6 +98,8 @@ export class WebGPUGfx implements Gfx {
   private vbo: GPUBuffer | null = null;
   private atlas: GPUTexture;
   private photo: GPUTexture;
+  private mask: GPUTexture;
+  hasMask = false;
   private layer: GPUTexture | null = null;
   private layerBind: GPUBindGroup | null = null;
   private bind: GPUBindGroup | null = null;
@@ -112,6 +115,7 @@ export class WebGPUGfx implements Gfx {
     this.ubo = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.atlas = this.texture(1, 1, 1, 1);
     this.photo = this.texture(1, 1, 1, 1);
+    this.mask = this.texture(1, 1, 1, 1);
     void device.lost.then(() => !this.dead && this.onLost?.());
   }
 
@@ -159,13 +163,21 @@ export class WebGPUGfx implements Gfx {
     this.bind = null;
   }
 
-  setPhoto(c: HTMLCanvasElement) {
-    if (this.photo.width !== c.width || this.photo.height !== c.height) {
-      this.photo.destroy();
-      this.photo = this.texture(c.width, c.height, 1, 1);
+  private upload(old: GPUTexture, c: HTMLCanvasElement) {
+    let t = old;
+    if (t.width !== c.width || t.height !== c.height) {
+      t.destroy();
+      t = this.texture(c.width, c.height, 1, 1);
       this.bind = null;
     }
-    this.device.queue.copyExternalImageToTexture({ source: c }, { texture: this.photo }, [c.width, c.height]);
+    this.device.queue.copyExternalImageToTexture({ source: c }, { texture: t }, [c.width, c.height]);
+    return t;
+  }
+
+  setPhoto(c: HTMLCanvasElement, mask: HTMLCanvasElement | null) {
+    this.photo = this.upload(this.photo, c);
+    if (mask) this.mask = this.upload(this.mask, mask);
+    this.hasMask = !!mask;
   }
 
   pass(p: Pass, uniforms: Float32Array<ArrayBuffer>) {
@@ -187,6 +199,7 @@ export class WebGPUGfx implements Gfx {
         { binding: 1, resource: s.sampler },
         { binding: 2, resource: this.atlas.createView({ dimension: '2d-array' }) },
         { binding: 3, resource: this.photo.createView() },
+        { binding: 4, resource: this.mask.createView() },
       ],
     });
     device.queue.writeBuffer(this.ubo, 0, uniforms);
@@ -221,6 +234,6 @@ export class WebGPUGfx implements Gfx {
   destroy() {
     this.dead = true;
     this.ctx.unconfigure();
-    for (const r of [this.ubo, this.vbo, this.atlas, this.photo, this.layer]) r?.destroy();
+    for (const r of [this.ubo, this.vbo, this.atlas, this.photo, this.mask, this.layer]) r?.destroy();
   }
 }

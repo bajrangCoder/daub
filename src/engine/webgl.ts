@@ -17,6 +17,8 @@ export class WebGL2Gfx implements Gfx {
   private empty: WebGLVertexArrayObject;
   private atlas: WebGLTexture | null = null;
   private photo: WebGLTexture;
+  private mask: WebGLTexture;
+  hasMask = false;
   private layer: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null = null;
   private dead = false;
 
@@ -44,6 +46,7 @@ export class WebGL2Gfx implements Gfx {
       gl.vertexAttribDivisor(i, 1);
     }
     this.photo = this.plainTexture();
+    this.mask = this.plainTexture();
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     canvas.addEventListener('webglcontextlost', this.lost);
   }
@@ -73,6 +76,7 @@ export class WebGL2Gfx implements Gfx {
     gl.uniform1i(gl.getUniformLocation(p, 'photo'), 0);
     gl.uniform1i(gl.getUniformLocation(p, 'atlas'), 1);
     gl.uniform1i(gl.getUniformLocation(p, 'layerTex'), 2);
+    gl.uniform1i(gl.getUniformLocation(p, 'mask'), 3);
     return p;
   }
 
@@ -145,11 +149,16 @@ export class WebGL2Gfx implements Gfx {
     if (ani) gl.texParameterf(T, ani.TEXTURE_MAX_ANISOTROPY_EXT, 4);
   }
 
-  setPhoto(c: HTMLCanvasElement) {
+  setPhoto(c: HTMLCanvasElement, mask: HTMLCanvasElement | null) {
     const { gl } = this;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.photo);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    if (mask) {
+      gl.bindTexture(gl.TEXTURE_2D, this.mask);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+    }
+    this.hasMask = !!mask;
   }
 
   private ensureLayer() {
@@ -178,6 +187,8 @@ export class WebGL2Gfx implements Gfx {
     gl.bindTexture(gl.TEXTURE_2D, p.blit ? this.layer!.tex : null);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.photo);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.mask);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlas);
     if (p.clear) {

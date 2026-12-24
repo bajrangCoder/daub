@@ -23,7 +23,9 @@ export interface Gfx {
   setInstances(data: ArrayBuffer, capacity?: number): void;
   patchInstances(first: number, data: Uint32Array<ArrayBuffer>): void;
   setAtlas(a: Atlas): void;
-  setPhoto(c: HTMLCanvasElement): void;
+  /** `mask` is white where the person is; null means no cut-out. */
+  setPhoto(c: HTMLCanvasElement, mask: HTMLCanvasElement | null): void;
+  readonly hasMask: boolean;
   pass(p: Pass, uniforms: Float32Array<ArrayBuffer>): void;
   onLost: (() => void) | null;
   destroy(): void;

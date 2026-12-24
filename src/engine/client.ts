@@ -30,9 +30,17 @@ export class GenClient {
     });
   }
 
-  photo(img: ImageData) {
+  /** `mask` is an image of the same size, white where the person is. */
+  photo(img: ImageData, mask: ImageData | null) {
     const pixels = img.data.buffer as ArrayBuffer;
-    return this.call<null>({ type: 'photo', width: img.width, height: img.height, pixels }, [pixels]);
+    const m = mask ? (mask.data.buffer as ArrayBuffer) : null;
+    return this.call<null>({ type: 'photo', width: img.width, height: img.height, pixels, mask: m }, m ? [pixels, m] : [pixels]);
+  }
+  /** Snaps a soft mask to the edges in the photo. */
+  refine(img: ImageData, mask: ImageData) {
+    const pixels = img.data.buffer as ArrayBuffer;
+    const m = mask.data.buffer as ArrayBuffer;
+    return this.call<ArrayBuffer>({ type: 'refine', width: img.width, height: img.height, pixels, mask: m }, [pixels, m]);
   }
   generate(params: GenParams) {
     return this.call<GenResult>({ type: 'gen', params });

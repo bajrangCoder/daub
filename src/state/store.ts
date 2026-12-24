@@ -1,42 +1,41 @@
 import { create } from 'zustand';
 import type { Backend } from '../engine/gfx';
-import type { Mode } from '../engine/types';
-import { DEFAULTS, FRAME0, presetSettings, PRESETS, type Frame, type Settings } from './settings';
+import { FRAME0, LOOKS, lookById, type Frame, type Settings } from './settings';
 
-export type Tool = 'look' | 'rub' | 'poke';
-export type Tab = 'styles' | 'make' | 'colour' | 'motion' | 'frame';
+export type Panel = 'looks' | 'adjust' | 'crop';
 
-interface Snapshot { settings: Settings; frame: Frame; presetId: string | null }
+interface Snapshot { settings: Settings; frame: Frame; lookId: string }
 
-interface Store extends Snapshot {
-  /** Each mode remembers where you left it. */
-  other: { settings: Settings; presetId: string | null };
-  typedText: string | null;
-  past: Snapshot[];
-  future: Snapshot[];
-
-  tab: Tab;
-  tool: Tool;
+interface Ui {
+  panel: Panel;
+  /** Finger painting is on. */
+  rub: boolean;
   live: boolean;
   playing: boolean;
-  busy: boolean;
+  /** What the app is doing right now, in words, or null. */
+  working: string | null;
   zoomed: boolean;
-  rubbing: boolean;
   isSample: boolean;
+  person: boolean;
   count: number;
   phrases: number;
   backend: Backend | null;
   notice: string | null;
-  exporting: boolean;
+  saving: boolean;
   thumbs: Record<string, string>;
+}
 
+interface Store extends Snapshot, Ui {
+  /** Words typed by hand win over a look's own words. */
+  typed: string | null;
+  past: Snapshot[];
+  future: Snapshot[];
   edit(p: Partial<Settings>): void;
   reframe(p: Partial<Frame>): void;
-  setMode(m: Mode): void;
-  applyPreset(id: string): void;
+  pickLook(id: string): void;
   undo(): void;
   redo(): void;
-  ui(p: Partial<Pick<Store, 'tab' | 'tool' | 'live' | 'playing' | 'busy' | 'zoomed' | 'rubbing' | 'isSample' | 'count' | 'phrases' | 'backend' | 'notice' | 'exporting' | 'thumbs'>>): void;
+  ui(p: Partial<Ui>): void;
 }
 
 let lastEdit = 0;
@@ -50,73 +49,55 @@ export const useStore = create<Store>((set, get) => {
     lastEdit = now;
     lastKey = key;
     if (same) return {};
-    const { settings, frame, presetId, past } = get();
-    return { past: [...past.slice(-60), { settings, frame, presetId }], future: [] };
+    const { settings, frame, lookId, past } = get();
+    return { past: [...past.slice(-60), { settings, frame, lookId }], future: [] };
   };
   const travel = (from: 'past' | 'future') => {
     const s = get();
     const snap = s[from].at(-1);
     if (!snap) return;
-    const here: Snapshot = { settings: s.settings, frame: s.frame, presetId: s.presetId };
-    const other =
-      snap.settings.mode === s.settings.mode ? s.other : { settings: s.settings, presetId: s.presetId };
+    const to = from === 'past' ? 'future' : 'past';
     lastKey = '';
     set({
-      ...snap, other,
+      ...snap,
       [from]: s[from].slice(0, -1),
-      [from === 'past' ? 'future' : 'past']: [...s[from === 'past' ? 'future' : 'past'], here],
+      [to]: [...s[to], { settings: s.settings, frame: s.frame, lookId: s.lookId }],
     });
   };
-
   return {
-    settings: presetSettings('paint', PRESETS.paint[0]),
-    presetId: PRESETS.paint[0].id,
-    other: { settings: DEFAULTS.words, presetId: PRESETS.words[0].id },
+    settings: LOOKS[0].settings,
+    lookId: LOOKS[0].id,
     frame: FRAME0,
-    typedText: null,
+    typed: null,
     past: [],
     future: [],
-    tab: 'styles',
-    tool: 'look',
+    panel: 'looks',
+    rub: false,
     live: false,
     playing: false,
-    busy: true,
+    working: 'Getting ready…',
     zoomed: false,
-    rubbing: false,
     isSample: true,
+    person: false,
     count: 0,
     phrases: 0,
     backend: null,
     notice: null,
-    exporting: false,
+    saving: false,
     thumbs: {},
 
     edit: (p) =>
       set((s) => ({
         ...remember(Object.keys(p).join()),
         settings: { ...s.settings, ...p },
-        ...(p.text !== undefined ? { typedText: p.text } : {}),
+        ...(p.text !== undefined ? { typed: p.text } : {}),
       })),
     reframe: (p) => set((s) => ({ ...remember('frame:' + Object.keys(p).join()), frame: { ...s.frame, ...p } })),
-    setMode: (m) => {
+    pickLook: (id) => {
       const s = get();
-      if (s.settings.mode === m) return;
-      set({
-        ...remember('mode'),
-        settings: { ...s.other.settings, focus: s.settings.focus },
-        presetId: s.other.presetId,
-        other: { settings: s.settings, presetId: s.presetId },
-      });
-    },
-    applyPreset: (id) => {
-      const s = get();
-      const mode = s.settings.mode;
-      const preset = PRESETS[mode].find((p) => p.id === id);
-      if (!preset) return;
-      const next = { ...presetSettings(mode, preset), focus: s.settings.focus, seed: s.settings.seed };
-      // Words you typed yourself always win over the preset's.
-      if (mode === 'words' && s.typedText?.trim()) next.text = s.typedText;
-      set({ ...remember('preset'), settings: next, presetId: id });
+      const next = { ...lookById(id).settings, focus: s.settings.focus };
+      if (next.mode === 'words' && s.typed?.trim()) next.text = s.typed;
+      set({ ...remember('look'), settings: next, lookId: id, rub: false });
     },
     undo: () => travel('past'),
     redo: () => travel('future'),

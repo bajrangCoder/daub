@@ -1,7 +1,6 @@
 import { SwitchCamera, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { studio } from '../engine/studio';
-import { useStore } from '../state/store';
 
 /** Shutter controls on top of the live painted camera picture. */
 export function CameraView({ onClose }: { onClose: () => void }) {
@@ -32,8 +31,6 @@ export function CameraView({ onClose }: { onClose: () => void }) {
         if (gone) return;
         video.current = v;
         studio.startLive(v, facing === 'user');
-        const st = useStore.getState();
-        if (st.tab === 'motion' || st.tab === 'frame') st.ui({ tab: 'styles' });
         setReady(true);
       } catch (e) {
         if (gone) return;
@@ -62,7 +59,7 @@ export function CameraView({ onClose }: { onClose: () => void }) {
     if (!photo) return;
     navigator.vibrate?.(12);
     studio.stopLive();
-    studio.setPhoto(photo);
+    void studio.setPhoto(photo);
     onClose();
   }, [onClose]);
 
@@ -83,11 +80,11 @@ export function CameraView({ onClose }: { onClose: () => void }) {
         <>
           {left > 0 && <div className="countdown" key={left} role="status">{left}</div>}
           <div className="shutter-row">
-            <button type="button" className="round" aria-label="Close camera" onClick={close}><X /></button>
-            <button type="button" className="round text" aria-pressed={timer} aria-label="3 second timer" onClick={() => setTimer(!timer)}>3s</button>
+            <button type="button" className="icon" aria-label="Close camera" onClick={close}><X /></button>
+            <button type="button" className="icon text" aria-pressed={timer} aria-label="3 second timer" onClick={() => setTimer(!timer)}>3s</button>
             <button type="button" className="shutter" aria-label="Take photo" disabled={!ready || left > 0} onClick={() => (timer ? setLeft(3) : snap())} />
-            <button type="button" className="round" aria-label="Switch camera" onClick={() => setFacing(facing === 'user' ? 'environment' : 'user')}><SwitchCamera /></button>
-            <span className="round ghost" />
+            <button type="button" className="icon" aria-label="Switch camera" onClick={() => setFacing(facing === 'user' ? 'environment' : 'user')}><SwitchCamera /></button>
+            <span className="icon blank" />
           </div>
         </>
       )}

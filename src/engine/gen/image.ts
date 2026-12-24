@@ -143,3 +143,107 @@ export function edgeDir(t: Float32Array, i: number): [number, number, number] {
   // The gradient direction rotated by 90 degrees flips the sign in double-angle space.
   return [-dx / m, (-2 * xy) / m, coherence];
 }
+
+export interface Photo {
+  w: number;
+  h: number;
+  px: Uint8ClampedArray;
+  /** RGBA, same size as `px`; red is how much of the pixel belongs to the person. */
+  mask: Uint8ClampedArray | null;
+}
+
+/** Mask lookup by photo fraction, 0..1. No mask means everything is subject. */
+export function maskReader(p: Photo, on: boolean): (u: number, v: number) => number {
+  const { mask, w, h } = p;
+  if (!mask || !on) return () => 1;
+  return (u, v) => {
+    if (u < 0 || v < 0 || u > 1 || v > 1) return 0;
+    const x = Math.min(w - 1, (u * w) | 0);
+    const y = Math.min(h - 1, (v * h) | 0);
+    return mask[(y * w + x) * 4] / 255;
+  };
+}
+
+/** Drops islands: bright clutter behind someone is not a second person. */
+function keepMainFigure(p: Float32Array, w: number, h: number) {
+  const label = new Int32Array(p.length);
+  const sizes = [0];
+  const stack: number[] = [];
+  for (let s = 0; s < p.length; s++) {
+    if (label[s] || p[s] < 0.4) continue;
+    const id = sizes.length;
+    let size = 0;
+    label[s] = id;
+    stack.push(s);
+    while (stack.length) {
+      const i = stack.pop()!;
+      size++;
+      const x = i % w;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w])
+        if (j >= 0 && j < p.length && !label[j] && p[j] >= 0.4) {
+          label[j] = id;
+          stack.push(j);
+        }
+    }
+    sizes.push(size);
+  }
+  const big = Math.max(...sizes);
+  for (let i = 0; i < p.length; i++) if (label[i] && sizes[label[i]] < big * 0.25) p[i] = 0;
+}
+
+/** Spreads the person's own colours outward, so edge strokes never pick up the background. */
+export function bleed(img: Rgb, inside: (u: number, v: number) => number): Rgb {
+  const { w, h, d } = img;
+  const pre = new Float32Array(w * h * 4);
+  const m = new Float32Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const a = (m[i] = Math.max(0, Math.min(1, (inside((x + 0.5) / w, (y + 0.5) / h) - 0.55) / 0.4)));
+      for (let c = 0; c < 3; c++) pre[i * 4 + c] = d[i * 3 + c] * a;
+      pre[i * 4 + 3] = a;
+    }
+  const near = blur(pre, w, h, 3, 4);
+  const far = blur(pre, w, h, Math.max(w, h) * 0.04, 4);
+  const out = new Float32Array(d.length);
+  for (let i = 0; i < w * h; i++) {
+    const src = near[i * 4 + 3] > 0.02 ? near : far;
+    const n = 1 / Math.max(1e-4, src[i * 4 + 3]);
+    for (let c = 0; c < 3; c++) out[i * 3 + c] = d[i * 3 + c] * m[i] + Math.min(1, src[i * 4 + c] * n) * (1 - m[i]);
+  }
+  return { w, h, d: out };
+}
+
+/** Guided filter: the soft mask takes on the photo's own edges, down to loose hair. */
+export function refineMask(px: Uint8ClampedArray, mask: Uint8ClampedArray, w: number, h: number): ArrayBuffer {
+  const n = w * h;
+  const r = Math.max(2, Math.round(Math.max(w, h) * 0.012));
+  const g = new Float32Array(n);
+  const p = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    g[i] = (px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11) / 255;
+    p[i] = mask[i * 4] / 255;
+  }
+  keepMainFigure(p, w, h);
+  const box = (a: Float32Array) => blur(a, w, h, r / 1.2, 1);
+  const mg = box(g);
+  const mp = box(p);
+  const gg = box(g.map((v) => v * v));
+  const gp = box(g.map((v, i) => v * p[i]));
+  const a = new Float32Array(n);
+  const b = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    a[i] = (gp[i] - mg[i] * mp[i]) / (gg[i] - mg[i] * mg[i] + 0.0012);
+    b[i] = mp[i] - a[i] * mg[i];
+  }
+  const ma = box(a);
+  const mb = box(b);
+  const out = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) {
+    const v = ma[i] * g[i] + mb[i];
+    const t = Math.max(0, Math.min(1, (v - 0.22) / 0.56));
+    out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = t * t * (3 - 2 * t) * 255;
+    out[i * 4 + 3] = 255;
+  }
+  return out.buffer;
+}

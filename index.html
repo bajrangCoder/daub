@@ -3,11 +3,31 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#c3d2d6" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="description" content="Turn a photo into a painting, or into a portrait made of a million words." />
-    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <title>Daub</title>
+    <title>Daub: turn a photo into paint, or into words</title>
+    <meta name="description" content="Pick a photo and watch it get painted, or written out in “I love you” a million times. Save it as a reel, a picture or a profile pic. Your photo never leaves your device." />
+    <meta name="theme-color" content="#09080a" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-48.png" sizes="48x48" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+
+    <!-- %SITE_URL% is filled in by vite.config.ts; link previews need a full address. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Daub" />
+    <meta property="og:title" content="Turn a photo into paint, or into words" />
+    <meta property="og:description" content="Pick a photo, watch it get painted or written, and save the film." />
+    <meta property="og:url" content="%SITE_URL%/" />
+    <meta property="og:image" content="%SITE_URL%/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A red heart, half painted in petals and half written in the words I love you" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Turn a photo into paint, or into words" />
+    <meta name="twitter:description" content="Pick a photo, watch it get painted or written, and save the film." />
+    <meta name="twitter:image" content="%SITE_URL%/og.jpg" />
   </head>
   <body>
     <div id="root"></div>

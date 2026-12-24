@@ -11,11 +11,14 @@ Everything runs in the browser. Photos never leave the device.
 
 ## What it does
 
-- **Paint**: six brushes, stroke count, size, gaps, thick paint. Strokes go down coarse to fine.
-- **Words**: any text, language or emoji; mixed sizes, rows, along the face, or confetti. Zoom in and every word is sharp.
-- **Touch**: pinch and double-tap to zoom, rub to paint it yourself, push the paint around, drag to reframe.
+- **Nine looks**: Petals, Oil, Threads, Watercolour and Gilded paint the photo. Handwritten, Love letter, Scarlet and Countless write it in your own words, in any language or emoji.
+- **Cut-out**: the person is separated from the background on the device, so only they get painted.
+- **Film**: every look opens close on the face and pulls back as the picture fills in.
+- **Touch**: drag to stir the paint, pinch or double-tap to zoom, hold to see the photo, or rub to paint it yourself.
 - **Camera**: the live picture is already painted before you press the shutter.
-- **Save**: PNG/JPG up to 8192 px (4096 on phones), round profile picture, see-through background, MP4 of the painting process with an optional caption.
+- **Save**: a 1080 x 1920 film with an optional caption, a picture up to 8192 px (4096 on phones), or a round profile pic.
+
+Colour, detail, background and film length are under Adjust. Everything else is one level down, under Fine-tune.
 
 Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop a photo anywhere.
 
@@ -24,15 +27,24 @@ Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop a photo anywhere.
 | File | Job |
 | --- | --- |
 | `src/engine/gen/paint.ts` | Lays strokes, compares with the photo, adds smaller ones only where it is still wrong |
+| `src/engine/gen/running.ts` | Runs whole phrases along hair, jaw and folds; also the typed page |
 | `src/engine/gen/words.ts` | Splits word tiles where the photo has detail, hitting the requested count |
+| `src/engine/cutout.ts` | Finds the person (MediaPipe, served from this site); `gen/image.ts` sharpens the edge |
 | `src/engine/gen/atlas.ts` | Brush textures and word distance fields |
 | `src/engine/worker.ts` | Runs all of the above off the main thread |
 | `src/engine/webgpu.ts`, `webgl.ts` | Two renderers behind one interface (`gfx.ts`) |
 | `src/engine/shaders.ts` | The same shader in WGSL and GLSL; change both together |
-| `src/engine/compositor.ts` | Keeps finished strokes in a layer, so a frame only draws strokes that are moving |
+| `src/state/settings.ts` | The looks. Add one here and it shows up everywhere |
+| `src/engine/compositor.ts` | Camera moves; keeps finished strokes in a layer, so a frame only draws strokes that are moving |
 | `src/engine/studio.ts` | Playback, view, gestures, camera |
 | `src/engine/export.ts` | Stills and video |
 
 WebGPU is used when available. Otherwise, or if the GPU is lost, it uses WebGL2. Force WebGL2 with `?renderer=webgl`.
 
 The camera needs HTTPS or `localhost`, so to try it on a phone, serve it over HTTPS.
+
+## Putting it online
+
+`npm run build` writes a static site to `dist`. Link previews need the full address: Vercel, Netlify and Cloudflare Pages provide it by themselves, elsewhere build with `SITE_URL=https://your.site npm run build`.
+
+The sample is `public/samples/portrait.jpg` with its cut-out in `portrait-mask.png`. Replace both together.

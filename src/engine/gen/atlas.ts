@@ -42,6 +42,28 @@ const smooth = (a: number, b: number, x: number) => {
 type Shape = (u: number, v: number, s: number) => [number, number];
 
 const BRUSHES: Record<BrushId, Shape> = {
+  // A loaded round brush pressed and lifted: full belly, pointed ends.
+  petal: (u, v, s) => {
+    const x = Math.abs(u) / 0.96;
+    const lean = u < 0 ? 0.62 : 0.85;
+    const half = Math.pow(Math.max(0, 1 - Math.pow(x, 1.7)), lean) * (0.86 + (noise(u * 2.5 + 7, v > 0 ? 1.3 : 6.3, s) - 0.5) * 0.22);
+    const d = half - Math.abs(v);
+    const hair = noise(u * 1.4 + 2, v * 12 + 40, s + 3);
+    return [smooth(0, 0.07, d), 0.4 + hair * 0.35 + smooth(0.25, 0, d) * 0.2];
+  },
+  thread: (u, v, s) => {
+    const half = Math.pow(Math.max(0, 1 - Math.pow(Math.abs(u) / 0.98, 2.4)), 0.8) * 0.8;
+    const d = half - Math.abs(v + (noise(u * 2 + 5, 0.5, s) - 0.5) * 0.25);
+    return [smooth(0, 0.3, d), 0.5 + (1 - Math.abs(v)) * 0.3];
+  },
+  // Watercolour: thin in the middle, pigment gathered at the rim.
+  wash: (u, v, s) => {
+    const wob = (noise(u * 2 + 5, v * 2 + 5, s) - 0.5) * 0.55 + (noise(u * 6 + 9, v * 6 + 9, s + 2) - 0.5) * 0.16;
+    const d = 0.74 - (Math.pow(Math.abs(u), 2.6) + Math.pow(Math.abs(v), 2.2)) + wob * 0.6;
+    const rim = smooth(0.16, 0.01, d) * 0.38;
+    const grain = noise(u * 22 + 40, v * 16 + 40, s + 5) * 0.14;
+    return [smooth(0, 0.035, d) * Math.min(1, 0.52 + rim + grain), 0.5];
+  },
   dab: (u, v, s) => {
     const wob = (noise(u * 2.2 + 9, v * 1.5, s) - 0.5) * 0.3;
     const d = Math.pow(Math.abs(u), 4) + Math.pow(Math.abs(v), 2.3) + wob;
@@ -103,7 +125,7 @@ const BRUSHES: Record<BrushId, Shape> = {
 
 /** Brush tiles. R coverage, G paint height, BA surface normal. */
 export function brushAtlas(id: BrushId): Atlas {
-  const long = id === 'dab' || id === 'oil' || id === 'knife';
+  const long = id !== 'splat' && id !== 'dot' && id !== 'heart';
   const w = long ? 512 : 256;
   const h = 256;
   const base = new Uint8Array(w * h * 4 * BRUSH_LAYERS);

@@ -5,12 +5,13 @@
  *  16  f32        birth, 0..1 of the timeline (ascending with index)
  *  20  snorm16x2  angle / PI, bend
  *  24  unorm8x4   colour sampled from the photo
- *  28  unorm8x4   atlas layer, random seed, unused, unused
+ *  28  unorm8x4   atlas layer, random seed, used page width, unused
  */
 export const STRIDE = 32;
 
 export type Mode = 'paint' | 'words';
-export type BrushId = 'dab' | 'oil' | 'knife' | 'splat' | 'dot' | 'heart';
+export type BrushId = 'petal' | 'thread' | 'wash' | 'dab' | 'oil' | 'knife' | 'splat' | 'dot' | 'heart';
+export type MoveId = 'draw' | 'drift' | 'pop';
 export type LayoutId = 'mosaic' | 'rows' | 'flow' | 'confetti';
 export type OrderId = 'build' | 'sweep' | 'bloom' | 'sparkle';
 export type InkId = 'photo' | 'map' | 'ink' | 'rainbow' | 'mix';
@@ -24,10 +25,16 @@ export interface Atlas {
   mips: Uint8Array<ArrayBuffer>[];
 }
 
-/** What a word tile looks like: its phrase is repeated so all tiles share one aspect ratio. */
 export interface TileSet {
+  /** Mosaic tiles repeat their phrase until all share this aspect ratio. */
   aspect: number;
   repeats: number[];
+  /** Running text (flow, rows): one page per word, with its own aspect. */
+  own: number[];
+  /** Share of the page width each tile really uses. */
+  span: number[];
+  /** Running text: each phrase as a list of page numbers. */
+  phrases: number[][];
 }
 
 export interface GenParams {
@@ -38,6 +45,8 @@ export interface GenParams {
   focus: [number, number];
   /** Camera mode: an even layout that does not depend on the photo. */
   live: boolean;
+  /** Leave the background out. */
+  cut: boolean;
   brush: BrushId;
   strokes: number;
   size: number;
@@ -55,7 +64,8 @@ export interface GenResult {
 }
 
 export type WorkerRequest =
-  | { id: number; type: 'photo'; width: number; height: number; pixels: ArrayBuffer }
+  | { id: number; type: 'photo'; width: number; height: number; pixels: ArrayBuffer; mask: ArrayBuffer | null }
+  | { id: number; type: 'refine'; width: number; height: number; pixels: ArrayBuffer; mask: ArrayBuffer }
   | { id: number; type: 'gen'; params: GenParams }
   | { id: number; type: 'brush'; brush: BrushId }
   | { id: number; type: 'text'; key: string; width: number; height: number; layers: ArrayBuffer[] };

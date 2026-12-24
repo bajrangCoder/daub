@@ -1,15 +1,16 @@
-import { clampFrame, cropInto, cropSize, guessFocus } from './photo';
+import { cutoutInto } from './cutout';
+import { balance, clampFrame, cropInto, cropSize, guessFocus } from './photo';
 import { GenClient } from './client';
 import { Compositor, growTime, type Poke, type Scene, type View } from './compositor';
 import { createGfx, preferWebGL } from './gfx';
 import { rasterText, textKey } from './text';
 import { STRIDE, type Atlas, type GenParams, type TileSet } from './types';
-import { genKey, type Frame, type Settings } from '../state/settings';
+import { genKey, isRunning, type Frame, type Settings } from '../state/settings';
 import { useStore } from '../state/store';
 
 export const isTouch = matchMedia('(pointer: coarse)').matches;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const NO_TILES: TileSet = { aspect: 1, repeats: [1] };
+export const NO_TILES: TileSet = { aspect: 1, repeats: [1], own: [1], span: [1], phrases: [[0]] };
 
 interface Rub {
   src: Uint32Array;
@@ -38,6 +39,12 @@ export class Studio {
   private canvas: HTMLCanvasElement | null = null;
   private source: HTMLCanvasElement | null = null;
   readonly crop = document.createElement('canvas');
+  /** Person mask for the whole photo, and the part inside the crop. */
+  private maskSource: HTMLCanvasElement | null = null;
+  readonly cropMask = document.createElement('canvas');
+  private photoRun = 0;
+  /** Laid over the stage to fade the old picture out while the new one begins. */
+  ghost: HTMLCanvasElement | null = null;
   scene: Scene | null = null;
   tiles: TileSet = NO_TILES;
 
@@ -50,6 +57,8 @@ export class Studio {
   private comparing = false;
   private framing = false;
   private lastDraw = 0;
+  /** The settings of the last frame drawn. */
+  private drawn: Settings = useStore.getState().settings;
 
   private fit: View = { s: 1, ox: 0, oy: 0 };
   view: View = { s: 1, ox: 0, oy: 0 };
@@ -64,6 +73,7 @@ export class Studio {
   private moved = false;
   private lastTap = { t: 0, x: 0, y: 0 };
   private rub: Rub | null = null;
+  private hold = 0;
   private springs = new Map<number, Spring>();
 
   private genBusy = false;
@@ -79,8 +89,11 @@ export class Studio {
   constructor() {
     this.unsub = useStore.subscribe((s, p) => {
       if (s.frame !== p.frame && !this.framing) this.applyFrame(false);
-      if (s.settings !== p.settings) this.onSettings(s.settings, s.presetId !== p.presetId || s.settings.mode !== p.settings.mode);
-      if (s.tool !== p.tool && !s.live) this.onTool(s.tool);
+      if (s.settings !== p.settings) this.onSettings(s.settings, s.lookId !== p.lookId);
+      if (s.rub !== p.rub && !s.live) {
+        if (s.rub) this.startRub();
+        else if (this.rub) this.fillRub();
+      }
     });
   }
 
@@ -99,7 +112,7 @@ export class Studio {
     };
     useStore.getState().ui({ backend: gfx.backend });
     this.layout();
-    if (this.crop.width > 1 && this.source) gfx.setPhoto(this.crop);
+    if (this.crop.width > 1 && this.source) gfx.setPhoto(this.crop, this.mask);
     if (this.scene) this.comp.setScene(this.scene);
     this.request();
   }
@@ -130,24 +143,70 @@ export class Studio {
 
   // ---- photo -------------------------------------------------------------
 
-  setPhoto(src: HTMLCanvasElement, sample = false) {
+  private get mask() {
+    return this.maskSource || this.video ? this.cropMask : null;
+  }
+
+  /** Cuts the person out first, then paints. `ready` is a finished mask, for the sample. */
+  async setPhoto(src: HTMLCanvasElement, sample = false, ready: HTMLCanvasElement | null = null) {
+    const run = ++this.photoRun;
+    const { ui, frame } = useStore.getState();
+    ui({ working: 'Looking at your photo…' });
+    const mask = ready ?? (await this.findPerson(src).catch((e) => (console.warn('No cut-out', e), null)));
+    if (run !== this.photoRun) return;
+    if (this.source !== src) balance(src, mask);
     this.source = src;
-    const st = useStore.getState();
-    useStore.setState({ frame: { ...st.frame, zoom: 1, x: 0.5, y: 0.5, turns: 0, flip: false }, isSample: sample });
+    this.maskSource = mask;
+    useStore.setState({
+      frame: { ...frame, zoom: 1, x: 0.5, y: 0.5, turns: 0, flip: false }, isSample: sample, person: !!mask, rub: false, panel: 'looks',
+    });
     this.applyFrame(true);
+  }
+
+  private async findPerson(src: HTMLCanvasElement): Promise<HTMLCanvasElement | null> {
+    const k = Math.min(1, 720 / Math.max(src.width, src.height));
+    const w = Math.round(src.width * k);
+    const h = Math.round(src.height * k);
+    const small = document.createElement('canvas');
+    small.width = w;
+    small.height = h;
+    const ctx = small.getContext('2d', { willReadFrequently: true })!;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(src, 0, 0, w, h);
+    const raw = document.createElement('canvas');
+    // A slow download must never hold the picture back.
+    const late = new Promise<never>((_, no) => setTimeout(() => no(new Error('too slow')), 15000));
+    await Promise.race([cutoutInto(raw, small, w, h), late]);
+    const soft = raw.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h);
+    const fine = await this.client.refine(ctx.getImageData(0, 0, w, h), soft);
+    const px = new Uint8ClampedArray(fine);
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) sum += px[i];
+    const cover = sum / (w * h * 255);
+    if (cover < 0.04 || cover > 0.97) return null;
+    ctx.putImageData(new ImageData(px, w, h), 0, 0);
+    return small;
   }
 
   private applyFrame(play: boolean) {
     if (!this.source) return;
     cropInto(this.crop, this.source, useStore.getState().frame);
-    this.comp?.gfx.setPhoto(this.crop);
-    const ctx = this.crop.getContext('2d', { willReadFrequently: true })!;
-    void this.client.photo(ctx.getImageData(0, 0, this.crop.width, this.crop.height)).catch(() => {});
-    const focus = guessFocus(this.crop);
-    this.genSeen = '';
-    useStore.setState((s) => ({ settings: { ...s.settings, focus } }));
-    this.regenerate(play);
+    this.cropTheMask(useStore.getState().frame);
+    this.comp?.gfx.setPhoto(this.crop, this.mask);
+    const { width, height } = this.crop;
+    const read = (c: HTMLCanvasElement) => c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, width, height);
+    void this.client.photo(read(this.crop), this.mask && read(this.mask)).catch(() => {});
+    const focus = guessFocus(this.crop, this.mask);
+    const settings = { ...useStore.getState().settings, focus };
+    // Mark it as handled, or the settings listener would paint the same picture a second time.
+    this.genSeen = genKey(settings);
+    useStore.setState({ settings });
+    void this.regenerate(play);
     this.cropListeners.forEach((f) => f());
+  }
+
+  private cropTheMask(frame: Frame) {
+    if (this.maskSource) cropInto(this.cropMask, this.maskSource, frame, [this.crop.width, this.crop.height]);
   }
 
   // ---- generation --------------------------------------------------------
@@ -155,7 +214,7 @@ export class Studio {
   private onSettings(s: Settings, fresh: boolean) {
     this.comp?.invalidate();
     if (this.scene && !this.rub) this.scene.duration = s.seconds;
-    if (genKey(s) !== this.genSeen) this.regenerate(fresh);
+    if (genKey(s) !== this.genSeen) void this.regenerate(fresh);
     else {
       if (fresh) this.play();
       this.request();
@@ -163,12 +222,12 @@ export class Studio {
   }
 
   private async atlasFor(s: Settings) {
-    const key = s.mode === 'paint' ? `brush:${s.brush}` : textKey(s.text, s.font);
+    const key = s.mode === 'paint' ? `brush:${s.brush}` : textKey(s.text, s.font, isRunning(s) && !useStore.getState().live);
     let hit = this.atlases.get(key);
     if (!hit) {
       if (s.mode === 'paint') hit = { atlas: await this.client.brush(s.brush), tiles: NO_TILES };
       else {
-        const p = await rasterText(s.text, s.font);
+        const p = await rasterText(s.text, s.font, isRunning(s) && !useStore.getState().live);
         hit = { atlas: await this.client.text(p.key, p.width, p.height, p.layers), tiles: p.tiles };
       }
       this.atlases.set(key, hit);
@@ -187,27 +246,29 @@ export class Studio {
       return;
     }
     this.genBusy = true;
-    useStore.getState().ui({ busy: true });
+    // Quick jobs stay silent; only slow ones say so.
+    const slow = setTimeout(() => useStore.getState().ui({ working: 'Mixing colours…' }), 350);
     try {
       const s = useStore.getState().settings;
       const { atlas, tiles } = await this.atlasFor(s);
       const aspect = this.crop.width / this.crop.height;
       const params: GenParams = {
-        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: s.focus, live,
+        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: s.focus, live, cut: s.cut,
         brush: s.brush, strokes: s.strokes, size: s.size, loose: s.loose,
-        words: s.words, layout: s.layout, tiles,
+        words: isTouch ? Math.min(s.words, 400000) : s.words, layout: s.layout, tiles,
       };
       const r = await this.client.generate(params);
       // Skip results that no longer match the screen (mode or camera changed meanwhile).
       const now = useStore.getState();
       if (now.live === live && now.settings.mode === s.mode) {
         this.rub = null;
+        if (play && !live) this.fadeOut();
         this.tiles = tiles;
         this.scene = { data: r.data, count: r.count, aspect, duration: s.seconds, atlas, live };
         this.comp?.setScene(this.scene);
         this.layout();
-        now.ui({ count: r.count, phrases: r.phrases, rubbing: false });
-        if (now.tool === 'rub' && !live) this.startRub();
+        now.ui({ count: r.count, phrases: r.phrases });
+        if (now.rub && !live) this.startRub();
         else if (live) this.time = 1e6;
         else if (play) this.play();
         else if (!this.playing) this.time = this.end;
@@ -217,12 +278,26 @@ export class Studio {
       console.error(e);
       useStore.getState().ui({ notice: 'Something went wrong while painting. Try another style.' });
     } finally {
+      clearTimeout(slow);
       this.genBusy = false;
       const again = this.genAgain;
       this.genAgain = null;
       if (again) void this.regenerate(again.play);
-      else useStore.getState().ui({ busy: false });
+      else useStore.getState().ui({ working: null });
     }
+  }
+
+  /** Copies what is on screen into the ghost layer and lets it fade. */
+  private fadeOut() {
+    const { ghost: g, canvas: c, comp } = this;
+    if (!g || !c || !comp?.scene || reducedMotion.matches) return;
+    g.width = c.width;
+    g.height = c.height;
+    // Draw and copy in one go: a WebGPU canvas is only readable right after drawing.
+    comp.draw(this.drawn, this.view, this.time);
+    g.getContext('2d')!.drawImage(c, 0, 0);
+    g.getAnimations().forEach((a) => a.cancel());
+    g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 900, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' });
   }
 
   // ---- playback ----------------------------------------------------------
@@ -280,7 +355,9 @@ export class Studio {
     const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
     let more = false;
-    const s = useStore.getState().settings;
+    let s = useStore.getState().settings;
+    // Under a finger, paint must appear right there: no drifting in, no camera move.
+    if (this.rub) s = { ...s, move: 'draw', close: 1 };
 
     if (this.playing) {
       this.time += dt * this.speed;
@@ -310,13 +387,14 @@ export class Studio {
       more = true;
     }
 
-    const heavy = (this.scene?.count ?? 0) > 60000;
+    const heavy = (this.scene?.count ?? 0) > 40000;
     const moving = this.gesturing || !!this.glide;
-    // While fingers move, stretch the last picture and refresh it a few times a second.
-    const reuse = moving && (heavy || now - this.lastDraw < 90);
+    // Huge pictures stretch the last frame while fingers move, and refresh several times a second.
+    const reuse = moving && heavy && now - this.lastDraw < 120;
     if (this.scene) {
       if (this.comparing || this.framing) this.comp.drawPhoto(s, this.view);
       else this.comp.draw(s, this.view, this.time, reuse);
+      this.drawn = s;
     }
     if (!reuse) this.lastDraw = now;
     this.frameListeners.forEach((f) => f());
@@ -426,10 +504,15 @@ export class Studio {
     return { x: (p.x - this.view.ox) / this.view.s, y: (p.y - this.view.oy) / this.view.s };
   }
 
-  private get gestureMode(): 'frame' | 'look' | 'rub' | 'poke' {
+  private get gestureMode(): 'frame' | 'look' | 'rub' {
     const s = useStore.getState();
-    if (s.live) return 'poke';
-    return s.tab === 'frame' ? 'frame' : s.tool;
+    if (s.live) return 'look';
+    return s.panel === 'crop' ? 'frame' : s.rub ? 'rub' : 'look';
+  }
+
+  private stopHold() {
+    clearTimeout(this.hold);
+    if (this.comparing) this.compare(false);
   }
 
   pointerDown(e: PointerEvent) {
@@ -440,9 +523,15 @@ export class Studio {
     this.glide = null;
     if (this.pointers.size === 1) this.moved = false;
     const mode = this.gestureMode;
-    if (mode === 'poke') return this.pokeDown(e.pointerId, p);
-    if (this.pointers.size === 2) this.startPinch();
-    else if (this.pointers.size === 1 && mode === 'rub') this.rubAt(p, p);
+    this.stopHold();
+    if (this.pointers.size === 2) {
+      for (const s of this.springs.values()) s.held = false;
+      this.startPinch();
+    } else if (this.pointers.size === 1 && mode === 'look' && !this.playing && !this.scene.live)
+      this.hold = window.setTimeout(() => this.compare(true), 420);
+    if (this.pointers.size === 2) return;
+    if (this.pointers.size > 2) return;
+    if (mode === 'rub') this.rubAt(p, p);
   }
 
   pointerMove(e: PointerEvent) {
@@ -453,18 +542,19 @@ export class Studio {
     p.x = q.x;
     p.y = q.y;
     if (Math.hypot(q.x - p.x0, q.y - p.y0) > 6 * this.dpr) this.moved = true;
+    if (this.moved) this.stopHold();
     const mode = this.gestureMode;
-    if (mode === 'poke') {
-      const s = this.springs.get(e.pointerId);
-      if (s) Object.assign(s, this.toArt(q));
-      return this.request();
-    }
     if (this.pointers.size >= 2) return this.movePinch(mode === 'frame');
     if (!this.moved && mode !== 'rub') return;
     if (mode === 'rub') return this.rubAt(from, q);
     if (mode === 'frame') return this.moveFrame(q.x - from.x, q.y - from.y, 1);
-    // Panning only makes sense once zoomed in.
-    if (!useStore.getState().zoomed) return;
+    // Zoomed in, a finger moves the picture. Otherwise it stirs the paint.
+    if (!useStore.getState().zoomed) {
+      const s = this.springs.get(e.pointerId);
+      if (s?.held) Object.assign(s, this.toArt(q));
+      else if (!this.playing) this.pokeDown(e.pointerId, q);
+      return this.request();
+    }
     this.gesturing = true;
     this.view = { ...this.view, ox: this.view.ox + q.x - from.x, oy: this.view.oy + q.y - from.y };
     this.request();
@@ -474,6 +564,8 @@ export class Studio {
     const p = this.pointers.get(e.pointerId);
     if (!p) return;
     this.pointers.delete(e.pointerId);
+    const compared = this.comparing;
+    this.stopHold();
     const spring = this.springs.get(e.pointerId);
     if (spring) spring.held = false;
     this.pinch = null;
@@ -485,9 +577,9 @@ export class Studio {
     this.gesturing = false;
     if (wasMoving) this.rest();
     const mode = this.gestureMode;
-    if (!this.moved && (mode === 'look' || mode === 'rub') && e.type === 'pointerup') {
+    if (!this.moved && !compared && mode === 'look' && e.type === 'pointerup') {
       const t = this.lastTap;
-      if (mode === 'look' && e.timeStamp - t.t < 320 && Math.hypot(p.x - t.x, p.y - t.y) < 40 * this.dpr) {
+      if (e.timeStamp - t.t < 320 && Math.hypot(p.x - t.x, p.y - t.y) < 40 * this.dpr) {
         this.lastTap = { t: 0, x: 0, y: 0 };
         this.toggleZoom(p.x, p.y);
       } else this.lastTap = { t: e.timeStamp, x: p.x, y: p.y };
@@ -576,7 +668,8 @@ export class Studio {
     });
     useStore.getState().reframe({ zoom: next.zoom, x: next.x, y: next.y });
     cropInto(this.crop, this.source, next);
-    this.comp?.gfx.setPhoto(this.crop);
+    this.cropTheMask(next);
+    this.comp?.gfx.setPhoto(this.crop, this.mask);
     this.request();
   }
 
@@ -590,7 +683,7 @@ export class Studio {
 
   private pokeDown(id: number, p: { x: number; y: number }) {
     if (this.springs.size >= 4) return;
-    this.springs.set(id, { ...this.toArt(p), r: 0.11 * (this.fit.s / this.view.s) ** 0.6, s: 0, v: 0, held: true });
+    this.springs.set(id, { ...this.toArt(p), r: 0.1, s: 0, v: 0, held: true });
     this.request();
   }
 
@@ -619,11 +712,6 @@ export class Studio {
   }
 
   // ---- rub: paint it with your finger --------------------------------------
-
-  private onTool(tool: string) {
-    if (tool === 'rub') this.startRub();
-    else if (this.rub) this.fillRub();
-  }
 
   startRub() {
     const sc = this.scene;
@@ -654,7 +742,6 @@ export class Studio {
     this.scene = { ...sc, data: buf, count: 0, duration: 1 };
     this.time = 0;
     this.comp.setScene(this.scene, n);
-    useStore.getState().ui({ rubbing: true });
     this.request();
   }
 
@@ -744,7 +831,7 @@ export class Studio {
     this.scene = { ...this.scene, count: r.count, duration: useStore.getState().settings.seconds };
     this.comp?.setScene(this.scene);
     this.time = this.end;
-    useStore.getState().ui({ rubbing: false, ...(useStore.getState().tool === 'rub' ? { tool: 'look' } : {}) });
+    useStore.getState().ui({ rub: false });
     this.request();
   }
 
@@ -756,7 +843,8 @@ export class Studio {
     this.rub = null;
     this.pause();
     this.drawVideo();
-    useStore.getState().ui({ live: true, tool: 'look' });
+    useStore.getState().ui({ live: true, rub: false, panel: 'looks' });
+    void this.followPerson();
     void this.regenerate(false);
   }
 
@@ -801,9 +889,32 @@ export class Studio {
     ctx.setTransform(this.mirror ? -1 : 1, 0, 0, 1, this.mirror ? W : 0, 0);
     ctx.drawImage(v, 0, 0, W, H);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.comp?.gfx.setPhoto(c);
+    this.comp?.gfx.setPhoto(c, this.liveMask ? this.cropMask : null);
+  }
+
+  private liveMask = false;
+
+  /** Keeps the cut-out up with the camera, as fast as the device allows. */
+  private async followPerson() {
+    this.liveMask = false;
+    const video = this.video;
+    const small = document.createElement('canvas');
+    while (this.video && this.video === video) {
+      try {
+        if (this.crop.width > 1 && this.scene?.live) {
+          small.width = this.crop.width;
+          small.height = this.crop.height;
+          small.getContext('2d')!.drawImage(this.crop, 0, 0);
+          await cutoutInto(this.cropMask, small, small.width, small.height);
+          this.liveMask = true;
+        }
+      } catch {
+        return;
+      }
+      await new Promise(requestAnimationFrame);
+    }
   }
 }
 
 export const studio = new Studio();
-if (import.meta.env.DEV) (window as unknown as { studio: Studio }).studio = studio;
+if (import.meta.env.DEV) Object.assign(window, { studio, store: useStore });

@@ -21,7 +21,7 @@ export class Packer {
     x: number, y: number, hx: number, hy: number,
     angle: number, bend: number,
     r: number, g: number, b: number,
-    layer: number, seed: number, key: number,
+    layer: number, seed: number, key: number, span = 1,
   ) {
     const i = this.n;
     if (i >= this.cap) return;
@@ -35,7 +35,7 @@ export class Packer {
     this.a[i * 2] = Math.round(t * 32767);
     this.a[i * 2 + 1] = Math.round(Math.max(-1, Math.min(1, bend)) * 32767);
     this.c[i] = (byte(r) | (byte(g) << 8) | (byte(b) << 16) | 0xff000000) >>> 0;
-    this.e[i] = (layer | (Math.floor(seed * 255) << 8)) >>> 0;
+    this.e[i] = (layer | (Math.floor(seed * 255) << 8) | (byte(span) << 16)) >>> 0;
     this.key[i] = key;
   }
 

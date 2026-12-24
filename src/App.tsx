@@ -1,13 +1,15 @@
-import { Camera, Download, ImagePlus, Redo2, Undo2, X } from 'lucide-react';
+import { Camera, ImagePlus, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { loadCutout } from './engine/cutout';
 import { readPhoto } from './engine/photo';
 import { studio } from './engine/studio';
 import { Thumbs } from './engine/thumbs';
+import { isLight } from './state/settings';
 import { useStore } from './state/store';
 import { CameraView } from './ui/CameraView';
-import { ExportSheet } from './ui/ExportSheet';
+import { Panel } from './ui/Panel';
+import { SaveSheet } from './ui/SaveSheet';
 import { Stage } from './ui/Stage';
-import { Tray } from './ui/Tray';
 
 let started = false;
 
@@ -15,21 +17,22 @@ export function App() {
   const file = useRef<HTMLInputElement>(null);
   const [camera, setCamera] = useState(false);
   const [over, setOver] = useState(false);
-  const { notice, exporting, busy, live } = useStore();
-  const canUndo = useStore((s) => s.past.length > 0);
-  const canRedo = useStore((s) => s.future.length > 0);
-  const { undo, redo, ui } = useStore.getState();
+  const bg = useStore((s) => s.settings.bg);
+  const notice = useStore((s) => s.notice);
+  const saving = useStore((s) => s.saving);
+  const working = useStore((s) => s.working);
+  const { ui } = useStore.getState();
 
-  const open = useCallback(async (f: Blob | null | undefined, sample = false) => {
+  const open = useCallback(async (f: Blob | null | undefined) => {
     if (!f) return;
     if (f.type && !f.type.startsWith('image/')) return useStore.getState().ui({ notice: 'That file isn’t a photo. Try a JPG or PNG.' });
     try {
       const photo = await readPhoto(f);
       setCamera(false);
       studio.stopLive();
-      studio.setPhoto(photo, sample);
+      await studio.setPhoto(photo);
     } catch (e) {
-      useStore.getState().ui({ notice: (e as Error).message });
+      useStore.getState().ui({ notice: (e as Error).message, working: null });
     }
   }, []);
 
@@ -38,13 +41,23 @@ export function App() {
     started = true;
     const thumbs = new Thumbs();
     studio.onCrop(thumbs.refresh);
-    void fetch(`${import.meta.env.BASE_URL}samples/portrait.jpg`)
-      .then((r) => r.blob())
-      .then((b) => {
+    const get = (n: string) => fetch(`${import.meta.env.BASE_URL}samples/${n}`).then((r) => r.blob()).then(readPhoto);
+    void Promise.all([get('portrait.jpg'), get('portrait-mask.png')])
+      .then(([photo, mask]) => {
         const s = useStore.getState();
-        if (!s.live && s.isSample) return open(b, true);
-      });
-  }, [open]);
+        if (!s.live && s.isSample) return studio.setPhoto(photo, true, mask);
+      })
+      .catch(() => ui({ working: null }));
+    // Fetch the cut-out model while the sample plays, so the first real photo is quick.
+    setTimeout(() => void loadCutout().catch(() => {}), 4000);
+  }, [ui]);
+
+  // The page takes the colour of the picture, so the art has no edges.
+  useEffect(() => {
+    document.documentElement.style.setProperty('--bg', bg);
+    document.documentElement.dataset.tone = isLight(bg) ? 'light' : 'dark';
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', bg);
+  }, [bg]);
 
   useEffect(() => {
     const paste = (e: ClipboardEvent) => {
@@ -53,14 +66,15 @@ export function App() {
     };
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (el.matches('input[type=text]') || useStore.getState().exporting) return;
+      const s = useStore.getState();
+      if (el.matches('input[type=text]') || s.saving) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-      } else if (e.key === ' ' && !el.closest('button, input')) {
+        if (e.shiftKey) s.redo();
+        else s.undo();
+      } else if (e.key === ' ' && !el.closest('button, input, summary')) {
         e.preventDefault();
-        if (useStore.getState().playing) studio.pause();
+        if (s.playing) studio.pause();
         else studio.resume();
       }
     };
@@ -70,7 +84,7 @@ export function App() {
       window.removeEventListener('paste', paste);
       window.removeEventListener('keydown', key);
     };
-  }, [open, redo, undo]);
+  }, [open]);
 
   useEffect(() => {
     if (!notice) return;
@@ -80,43 +94,30 @@ export function App() {
 
   const pick = () => file.current?.click();
   const closeCamera = useCallback(() => setCamera(false), []);
-
   return (
     <div
       className="app"
-      onDragOver={(e) => {
-        e.preventDefault();
-        setOver(true);
-      }}
+      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
       onDragLeave={(e) => e.currentTarget === e.target && setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setOver(false);
-        void open(e.dataTransfer.files[0]);
-      }}
+      onDrop={(e) => { e.preventDefault(); setOver(false); void open(e.dataTransfer.files[0]); }}
     >
       <header className="top">
         <h1>Daub</h1>
-        <span className="working" data-on={busy || undefined} role="status">{busy ? 'Mixing paint…' : ''}</span>
-        <div className="top-actions">
-          <button type="button" className="round" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={undo}><Undo2 /></button>
-          <button type="button" className="round" aria-label="Redo" title="Redo" disabled={!canRedo} onClick={redo}><Redo2 /></button>
-          <button type="button" className="round" aria-label="Camera" title="Camera" disabled={camera} onClick={() => setCamera(true)}><Camera /></button>
-          <button type="button" className="round" aria-label="Choose a photo" title="Choose a photo" onClick={pick}><ImagePlus /></button>
-          <button type="button" className="primary" disabled={live} onClick={() => ui({ exporting: true })}><Download /> Save</button>
-        </div>
+        <span className="working" data-on={working ? '' : undefined} role="status">{working}</span>
+        <button type="button" className="icon" aria-label="Open camera" title="Camera" disabled={camera} onClick={() => setCamera(true)}><Camera /></button>
+        <button type="button" className="icon" aria-label="Choose a photo" title="Choose a photo" onClick={pick}><ImagePlus /></button>
       </header>
       <div className="stage-wrap">
-        <Stage onPick={pick} onCamera={() => setCamera(true)} />
+        <Stage />
         {camera && <CameraView onClose={closeCamera} />}
       </div>
-      <Tray />
-      {exporting && <ExportSheet />}
+      <Panel onPick={pick} />
+      {saving && <SaveSheet />}
       {over && <div className="drop">Drop your photo</div>}
       {notice && (
         <div className="notice" role="alert">
           <span>{notice}</span>
-          <button type="button" aria-label="Dismiss" onClick={() => ui({ notice: null })}><X /></button>
+          <button type="button" className="icon" aria-label="Dismiss" onClick={() => ui({ notice: null })}><X /></button>
         </div>
       )}
       <input ref={file} type="file" accept="image/*" hidden onChange={(e) => { void open(e.target.files?.[0]); e.target.value = ''; }} />

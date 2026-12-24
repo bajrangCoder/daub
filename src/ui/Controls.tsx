@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 
 export function Slider(p: {
   label: string; value: number; min: number; max: number;
@@ -16,65 +16,38 @@ export function Slider(p: {
   const t = Math.min(1, Math.max(0, to(p.value)));
   return (
     <label className="slider">
-      <span className="slider-top">
-        <span>{p.label}</span>
-        {p.show && <output>{p.show}</output>}
-      </span>
+      <span>{p.label}{p.show && <output>{p.show}</output>}</span>
       <input
-        type="range" min={0} max={1} step={0.005} value={t}
-        style={{ '--p': t } as CSSProperties}
-        aria-valuetext={p.show}
-        onChange={(e) => p.onChange(from(+e.target.value))}
+        type="range" min={0} max={1} step={0.005} value={t} style={{ '--p': t } as CSSProperties}
+        aria-valuetext={p.show} onChange={(e) => p.onChange(from(+e.target.value))}
       />
     </label>
   );
 }
 
 export function Choices<T extends string>(p: {
-  label: string; value: T; options: { id: T; label: string; icon?: ReactNode; style?: CSSProperties }[]; onChange: (v: T) => void;
+  label: string; value: T; options: { id: T; label: string; style?: CSSProperties }[]; onChange: (v: T) => void;
 }) {
   return (
-    <fieldset className="choices">
+    <fieldset>
       <legend>{p.label}</legend>
-      <div className="choice-row">
+      <div className="row">
         {p.options.map((o) => (
-          <button key={o.id} type="button" className="chip" aria-pressed={o.id === p.value} style={o.style} onClick={() => p.onChange(o.id)}>
-            {o.icon}
-            {o.label}
-          </button>
+          <button key={o.id} type="button" className="chip" aria-pressed={o.id === p.value} style={o.style} onClick={() => p.onChange(o.id)}>{o.label}</button>
         ))}
       </div>
     </fieldset>
   );
 }
 
-export function Swatches(p: {
-  label: string; value: string; options: string[]; onChange: (c: string) => void; children?: ReactNode;
-}) {
-  const custom = !p.options.includes(p.value);
-  return (
-    <fieldset className="choices">
-      <legend>{p.label}</legend>
-      <div className="swatches">
-        {p.options.map((c) => (
-          <button key={c} type="button" className="swatch" aria-label={`${p.label} ${c}`} aria-pressed={c === p.value} style={{ background: c }} onClick={() => p.onChange(c)} />
-        ))}
-        <label className="swatch any" aria-label={`${p.label}, pick any colour`} data-on={custom || undefined} style={custom ? { background: p.value } : undefined}>
-          <input type="color" value={p.value} onChange={(e) => p.onChange(e.target.value)} />
-        </label>
-        {p.children}
-      </div>
-    </fieldset>
-  );
+export function Swatch(p: { label: string; paint: string; on: boolean; onClick: () => void }) {
+  return <button type="button" className="swatch" aria-label={p.label} title={p.label} aria-pressed={p.on} style={{ background: p.paint }} onClick={p.onClick} />;
 }
 
-export function Toggle(p: { label: string; hint?: string; on: boolean; onChange: (v: boolean) => void }) {
+export function Toggle(p: { label: string; on: boolean; onChange: (v: boolean) => void }) {
   return (
     <label className="toggle">
-      <span>
-        {p.label}
-        {p.hint && <small>{p.hint}</small>}
-      </span>
+      <span>{p.label}</span>
       <input type="checkbox" role="switch" checked={p.on} onChange={(e) => p.onChange(e.target.checked)} />
     </label>
   );

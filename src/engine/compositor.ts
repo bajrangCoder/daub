@@ -17,6 +17,7 @@ export interface Scene {
 
 export interface Poke { x: number; y: number; r: number; s: number }
 
+const MOVES = { draw: 0, pop: 1, drift: 2 } as const;
 const INKS = { photo: 0, map: 1, ink: 2, rainbow: 3, mix: 4 } as const;
 
 export function rgb(hex: string): [number, number, number] {
@@ -25,7 +26,26 @@ export function rgb(hex: string): [number, number, number] {
 }
 
 export function growTime(s: Settings) {
-  return s.mode === 'words' ? 0.7 : 0.4;
+  if (s.move === 'drift') return 1.7;
+  return s.mode === 'words' ? 0.6 : 0.4;
+}
+
+/**
+ * The opening camera move: start close on the face, then pull away as the picture fills in.
+ * It always lands exactly on `v`.
+ */
+export function shotView(s: Settings, v: View, aspect: number, duration: number, t: number): View {
+  if (s.close <= 1.001 || t >= duration) return v;
+  const p = Math.min(1, Math.max(0, (t / duration - 0.05) / 0.95));
+  const e = p * p * p * (p * (p * 6 - 15) + 10);
+  const k = Math.exp(Math.log(s.close) * (1 - e));
+  const drift = Math.log(k) / Math.log(s.close);
+  const fx = s.focus[0] * aspect * v.s;
+  const fy = s.focus[1] * v.s;
+  // The face sits mid-frame at the start and glides to its place in the picture.
+  const cx = fx + ((aspect * v.s) / 2 - fx) * drift;
+  const cy = fy + (v.s / 2 - fy) * drift;
+  return { s: v.s * k, ox: v.ox + cx - fx * k, oy: v.oy + cy - fy * k };
 }
 
 /**
@@ -81,34 +101,38 @@ export class Compositor {
   }
 
   private fill(look: Settings, v: View, t: number, photoOnly: boolean) {
-    const { u, width: W, height: H } = this;
+    const { u, gfx, width: W, height: H } = this;
     const sc = this.scene!;
     const words = look.mode === 'words';
-    const stamp = look.brush === 'dot' || look.brush === 'heart' || look.brush === 'splat';
     const bg = rgb(look.bg);
     const light = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 > 0.5;
     const dur = Math.max(0.01, sc.duration);
     u.set([(2 * v.s) / W, (-2 * v.s) / H, (2 * v.ox) / W - 1, 1 - (2 * v.oy) / H], 0);
-    u.set([t / dur, growTime(look) / dur, words ? 1 : 0, stamp ? 1 : 0], 4);
+    u.set([t / dur, growTime(look) / dur, words ? 1 : 0, MOVES[look.move]], 4);
     u.set([W, H, sc.aspect, v.s], 8);
     u.set([look.relief, (look.weight - 0.5) * 0.5, sc.live ? 1 : 0, light ? 1 : 0], 12);
     if (photoOnly) u.set([1, 1, 1, 0], 16);
-    else u.set([look.light * (words && !light ? 1.6 : 1), look.contrast, look.sat, INKS[look.ink]], 16);
+    else u.set([look.light, look.contrast, look.sat, INKS[look.ink]], 16);
     u.set([...rgb(look.c1), 1, ...rgb(look.c2), 1, ...rgb(look.c3), 1], 20);
     u.set([...bg, look.clear ? 0 : 1], 32);
     const long = Math.max(1, sc.aspect);
     u.set([look.focus[0] * sc.aspect, look.focus[1], long * (0.74 - look.spot * 0.34), photoOnly ? 0 : look.spot], 36);
-    u.set([photoOnly ? 1 : look.peek, 1, 0, 0], 40);
+    const cut = look.cut && gfx.hasMask && !photoOnly;
+    // While the camera is close, the words stand alone in the dark; the glow behind comes later.
+    const glow = look.close > 1.001 && !sc.live ? Math.min(1, Math.max(0, (t / dur - 0.45) / 0.55)) : 1;
+    u.set([photoOnly ? 1 : look.peek * glow, look.grain, words ? 1 : look.opacity, cut ? 1 : 0], 40);
     const L = this.layerView;
     const k = L.s / v.s;
-    u.set([k, L.ox - v.ox * k, L.oy - v.oy * k, 0], 44);
+    u.set([k, L.ox - v.ox * k, L.oy - v.oy * k, look.through], 44);
     for (let i = 0; i < 4; i++) {
       const p = this.pokes[i];
       u.set(p ? [p.x, p.y, p.r, p.s] : [0, 0, 1, 0], 48 + i * 4);
     }
   }
 
-  private scissor(v: View): [number, number, number, number] {
+  /** A cut-out person has no frame, so the art may run past it. A whole photo stays inside. */
+  private scissor(v: View, look?: Settings): [number, number, number, number] {
+    if (look?.cut && this.gfx.hasMask) return [0, 0, this.width, this.height];
     const x0 = Math.max(0, Math.round(v.ox));
     const y0 = Math.max(0, Math.round(v.oy));
     const x1 = Math.min(this.width, Math.round(v.ox + v.s * this.scene!.aspect));
@@ -121,10 +145,13 @@ export class Compositor {
     const sc = this.scene;
     if (!sc) return;
     const { gfx, u } = this;
-    const scissor = this.scissor(v);
+    const scissor = this.scissor(v, look);
     const L = this.layerView;
-    if (sc.live || this.pokes.length) {
-      this.fill(look, v, t, false);
+    const shot = sc.live ? v : shotView(look, v, sc.aspect, sc.duration, t);
+    // A moving camera changes every pixel, so there is nothing to reuse.
+    if (sc.live || this.pokes.length || shot !== v) {
+      this.layerCount = -1;
+      this.fill(look, shot, t, false);
       gfx.pass({ target: 'screen', clear: true, backdrop: true, blit: false, first: 0, count: this.bornBy(t / sc.duration), scissor }, u);
       return;
     }
@@ -151,7 +178,7 @@ export class Compositor {
   drawFinal(look: Settings, v: View) {
     if (!this.scene) return;
     this.fill(look, v, 1e6, false);
-    this.gfx.pass({ target: 'screen', clear: true, backdrop: true, blit: false, first: 0, count: this.scene.count, scissor: this.scissor(v) }, this.u);
+    this.gfx.pass({ target: 'screen', clear: true, backdrop: true, blit: false, first: 0, count: this.scene.count, scissor: this.scissor(v, look) }, this.u);
   }
 
   drawPhoto(look: Settings, v: View) {

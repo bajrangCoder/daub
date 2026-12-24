@@ -6,21 +6,22 @@
 export const WGSL = /* wgsl */ `
 struct U {
   view: vec4f,   // art -> ndc: scale.xy, offset.xy
-  time: vec4f,   // now, grow time, kind (0 paint, 1 words), stamp (1 = pops instead of wiping)
+  time: vec4f,   // now, grow time, kind (0 paint, 1 words), move (0 draws, 1 pops, 2 drifts in)
   px: vec4f,     // target width, height, art aspect, pixels per art unit
   look: vec4f,   // relief, word boldness, live, light background
   tone: vec4f,   // exposure, contrast, saturation, ink mode
   a: vec4f, b: vec4f, c: vec4f,
   bg: vec4f,     // rgb, alpha
   spot: vec4f,   // x, y, radius, amount
-  under: vec4f,  // photo amount
-  blit: vec4f,   // scale, offset.xy in pixels
+  under: vec4f,  // photo amount, paper grain, stroke opacity, cut background
+  blit: vec4f,   // scale, offset.xy in pixels, photo inside letters
   poke: array<vec4f, 4>, // x, y, radius, strength
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var atlas: texture_2d_array<f32>;
 @group(0) @binding(3) var photo: texture_2d<f32>;
+@group(0) @binding(4) var mask: texture_2d<f32>;
 @group(1) @binding(0) var layerTex: texture_2d<f32>;
 
 const PI = 3.14159265;
@@ -56,8 +57,15 @@ fn spotlight(p: vec2f) -> f32 {
   return 1.0 - u.spot.w * smoothstep(0.55, 1.15, d);
 }
 
+/** How much of the person is at this point; 1 everywhere when the background stays. */
+fn subject(p: vec2f) -> f32 {
+  let m = textureSampleLevel(mask, samp, p / vec2f(u.px.z, 1.0), 0.0).r;
+  return mix(1.0, m, u.under.w);
+}
+
 struct VOut {
   @builtin(position) pos: vec4f,
+  @location(4) at: vec2f, // the spot in the photo this fragment belongs to
   @location(0) uv: vec2f,
   @location(1) @interpolate(flat) col: vec4f,
   @location(2) @interpolate(flat) rot: vec2f,
@@ -83,7 +91,7 @@ fn vsInstance(
   if (u.look.z > 0.5) {
     let uv = p / vec2f(u.px.z, 1.0);
     src = textureSampleLevel(photo, samp, uv, 0.0).rgb;
-    if (!words && u.time.w < 0.5) {
+    if (!words) {
       let k = vec2f(0.3, 0.59);
       let d = hs.x * 0.6;
       let gx = dot(textureSampleLevel(photo, samp, uv + vec2f(d / u.px.z, 0.0), 0.0).rg - textureSampleLevel(photo, samp, uv - vec2f(d / u.px.z, 0.0), 0.0).rg, k);
@@ -92,14 +100,22 @@ fn vsInstance(
     }
   }
   var alpha = spotlight(p);
+  if (u.look.z > 0.5 && !words) { alpha *= smoothstep(0.3, 0.6, subject(p)); }
   if (words) {
     // Tiles a few pixels tall close their gaps, or the pixel grid would show as banding.
     hs *= mix(1.054, 1.0, smoothstep(2.0, 7.0, hs.y * 2.0 * u.px.w));
-    p += vec2f(cos(seed * 40.0), sin(seed * 57.0)) * (1.0 - e) * 0.06;
-    hs *= 0.3 + 0.7 * e;
-    alpha *= e;
+  }
+  if (u.time.w > 1.5) {
+    // Drift: carried in on a breeze, turning, and slowing down to land.
+    let away = pow(1.0 - g, 2.4);
+    let wave = sin(away * 5.0 + seed * 12.0 + p.y * 6.0);
+    p += vec2f(-0.42 - 0.3 * seed, -0.16 + 0.12 * wave) * away;
+    ang += away * (seed - 0.35) * 7.0;
+    hs *= mix(1.5, 1.0, e);
+    alpha *= smoothstep(0.0, 0.12, g);
   } else if (u.time.w > 0.5) {
-    hs *= e * (1.0 + 0.35 * sin(g * PI));
+    hs *= e * (1.0 + 0.22 * sin(g * PI));
+    alpha *= smoothstep(0.0, 0.25, g);
   }
   for (var i = 0; i < 4; i++) {
     let k = u.poke[i];
@@ -111,19 +127,21 @@ fn vsInstance(
   }
   let gr = grade(src, centre, seed);
   var rgb = gr.rgb;
-  if (words) { alpha *= gr.a; } else { rgb = mix(u.bg.rgb, rgb, gr.a); }
+  if (words) { alpha *= mix(gr.a, 1.0, u.blit.w); } else { rgb = mix(u.bg.rgb, rgb, gr.a); }
   rgb *= 0.93 + 0.14 * fract(seed * 7.31);
   let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
   let grow = vec2f(1.0, 1.0 + select(abs(ab.y) * 0.67, 0.0, words));
   let c = cos(ang);
   let s = sin(ang);
   let q = corner * grow * hs;
-  p += vec2f(q.x * c - q.y * s, q.x * s + q.y * c);
+  let turned = vec2f(q.x * c - q.y * s, q.x * s + q.y * c);
+  o.at = centre + turned;
+  p += turned;
   o.pos = vec4f(p * u.view.xy + u.view.zw, 0.0, 1.0);
   o.uv = corner * grow;
   o.col = vec4f(rgb, alpha);
   o.rot = vec2f(c, s);
-  o.misc = vec4f(e, ab.y, round(extra.x * 255.0), hs.y * 2.0 * u.px.w);
+  o.misc = vec4f(e, select(ab.y, extra.z, words), round(extra.x * 255.0), hs.y * 2.0 * u.px.w);
   return o;
 }
 
@@ -131,17 +149,25 @@ fn vsInstance(
 fn fsInstance(v: VOut) -> @location(0) vec4f {
   let words = u.time.z > 0.5;
   let y = v.uv.y + select(v.misc.y * (v.uv.x * v.uv.x - 0.33), 0.0, words);
-  let t = textureSample(atlas, samp, vec2f(v.uv.x, y) * 0.5 + 0.5, i32(v.misc.z));
+  let across = (v.uv.x * 0.5 + 0.5) * select(1.0, v.misc.y, words);
+  let t = textureSample(atlas, samp, vec2f(across, y * 0.5 + 0.5), i32(v.misc.z));
   let w = max(fwidth(t.r), 0.0001);
   if (words) {
-    let sharp = clamp((t.r - 0.5 + u.look.y) / w + 0.5, 0.0, 1.0);
+    // The photo shows through the letters, and the letters grow bolder where it needs ink.
+    let g = grade(textureSampleLevel(photo, samp, v.at / vec2f(u.px.z, 1.0), 0.0).rgb, v.at, 0.5);
+    let l = select(dot(g.rgb, vec3f(0.3, 0.59, 0.11)), g.a, u.tone.w > 1.5);
+    let bold = u.look.y + (l - 0.45) * 0.2 * u.blit.w;
+    let sharp = clamp((t.r - 0.5 + bold) / w + 0.5, 0.0, 1.0);
     // Words too small to read turn into tone, so give them more ink.
     let ink = mix(2.1, 1.0, smoothstep(3.0, 16.0, v.misc.w));
-    let soft = clamp(t.g * (1.0 + u.look.y * 3.0) * ink, 0.0, 1.0);
-    let a = mix(soft, sharp, smoothstep(40.0, 90.0, v.misc.w)) * v.col.a;
-    return vec4f(v.col.rgb * mix(t.b, 1.0, 0.25) * a, a);
+    let soft = clamp(t.g * (1.0 + bold * 3.0) * ink, 0.0, 1.0);
+    var a = mix(soft, sharp, smoothstep(40.0, 90.0, v.misc.w)) * v.col.a;
+    a *= mix(1.0, g.a, u.blit.w) * smoothstep(0.4, 0.8, subject(v.at));
+    if (u.time.w < 0.5) { a *= smoothstep(0.0, 0.2, v.misc.x * 1.2 - (v.uv.x * 0.5 + 0.5)); }
+    let rgb = mix(v.col.rgb, g.rgb, u.blit.w) * mix(t.b, 1.0, 0.25);
+    return vec4f(rgb * a, a);
   }
-  var a = t.r * v.col.a;
+  var a = t.r * v.col.a * u.under.z;
   if (u.time.w < 0.5) { a *= smoothstep(0.0, 0.25, v.misc.x * 1.3 - (v.uv.x * 0.5 + 0.5)); }
   let n = t.ba * 2.0 - 1.0;
   let lit = -(n.x * v.rot.x - n.y * v.rot.y) * 0.6 - (n.x * v.rot.y + n.y * v.rot.x) * 0.8;
@@ -149,6 +175,18 @@ fn fsInstance(v: VOut) -> @location(0) vec4f {
   var c = v.col.rgb * (1.0 + (t.g - 0.5) * 0.4 * (0.35 + relief) + lit * relief * 0.55);
   c += vec3f(pow(max(lit, 0.0), 3.0) * relief * 0.5);
   return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)) * a, a);
+}
+
+fn hash(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(0.1031, 0.1130));
+  let r = q + dot(q, q.yx + 33.33);
+  return fract((r.x + r.y) * r.x * 7.0);
+}
+fn value(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let s = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), s.x), mix(hash(i + vec2f(0.0, 1.0)), hash(i + 1.0), s.x), s.y);
 }
 
 struct FOut { @builtin(position) pos: vec4f, @location(0) ndc: vec2f }
@@ -163,9 +201,14 @@ fn vsFull(@builtin(vertex_index) vi: u32) -> FOut {
 fn fsBackdrop(v: FOut) -> @location(0) vec4f {
   let p = (v.ndc - u.view.zw) / u.view.xy;
   let g = grade(textureSampleLevel(photo, samp, p / vec2f(u.px.z, 1.0), 0.0).rgb, p, 0.1);
-  let amount = u.under.x * mix(1.0, spotlight(p), u.under.y);
+  let amount = u.under.x * spotlight(p) * subject(p) * f32(all(p >= vec2f(0.0)) && p.x <= u.px.z && p.y <= 1.0);
   let a = mix(u.bg.a, 1.0, amount);
-  return vec4f(mix(u.bg.rgb * u.bg.a, mix(u.bg.rgb, g.rgb, g.a), amount), a);
+  // Paper: long soft fibres plus fine tooth.
+  let tooth = value(p * 420.0) * 0.6 + value(p * vec2f(38.0, 210.0)) * 0.4 - 0.5;
+  // The page around has no grain, so it fades out before the edge of the canvas.
+  let rim = (1.0 - smoothstep(0.8, 1.0, abs(v.ndc.x))) * (1.0 - smoothstep(0.8, 1.0, abs(v.ndc.y)));
+  let paper = clamp(u.bg.rgb + tooth * rim * u.under.y, vec3f(0.0), vec3f(1.0));
+  return vec4f(mix(paper * u.bg.a, mix(paper, g.rgb, g.a), amount), a);
 }
 
 @fragment
@@ -186,6 +229,7 @@ layout(std140) uniform U {
   vec4 a; vec4 b; vec4 c; vec4 bg; vec4 spot; vec4 under; vec4 blit; vec4 poke[4];
 } u;
 uniform sampler2D photo;
+uniform sampler2D mask;
 const float PI = 3.14159265;
 
 vec3 hue(float h) {
@@ -209,6 +253,9 @@ vec4 grade(vec3 src, vec2 p, float seed) {
 float spotlight(vec2 p) {
   return 1.0 - u.spot.w * smoothstep(0.55, 1.15, distance(p, u.spot.xy) / u.spot.z);
 }
+float subject(vec2 p) {
+  return mix(1.0, textureLod(mask, p / vec2(u.px.z, 1.0), 0.0).r, u.under.w);
+}
 `;
 
 export const GLSL_INSTANCE_VS = GLSL_COMMON + /* glsl */ `
@@ -222,10 +269,11 @@ out vec2 vUv;
 flat out vec4 vCol;
 flat out vec2 vRot;
 flat out vec4 vMisc;
+out vec2 vAt;
 void main() {
   bool words = u.time.z > 0.5;
   float g = clamp((u.time.x - birth) / u.time.y, 0.0, 1.0);
-  vUv = vec2(0.0); vCol = vec4(0.0); vRot = vec2(1.0, 0.0); vMisc = vec4(0.0);
+  vUv = vec2(0.0); vCol = vec4(0.0); vRot = vec2(1.0, 0.0); vMisc = vec4(0.0); vAt = vec2(0.0);
   if (g <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float e = 1.0 - pow(1.0 - g, 3.0);
   float seed = extra.y;
@@ -236,7 +284,7 @@ void main() {
   if (u.look.z > 0.5) {
     vec2 uv = p / vec2(u.px.z, 1.0);
     src = textureLod(photo, uv, 0.0).rgb;
-    if (!words && u.time.w < 0.5) {
+    if (!words) {
       vec2 k = vec2(0.3, 0.59);
       float d = hs.x * 0.6;
       float gx = dot(textureLod(photo, uv + vec2(d / u.px.z, 0.0), 0.0).rg - textureLod(photo, uv - vec2(d / u.px.z, 0.0), 0.0).rg, k);
@@ -245,13 +293,20 @@ void main() {
     }
   }
   float alpha = spotlight(p);
+  if (u.look.z > 0.5 && !words) alpha *= smoothstep(0.3, 0.6, subject(p));
   if (words) {
     hs *= mix(1.054, 1.0, smoothstep(2.0, 7.0, hs.y * 2.0 * u.px.w));
-    p += vec2(cos(seed * 40.0), sin(seed * 57.0)) * (1.0 - e) * 0.06;
-    hs *= 0.3 + 0.7 * e;
-    alpha *= e;
+  }
+  if (u.time.w > 1.5) {
+    float away = pow(1.0 - g, 2.4);
+    float wave = sin(away * 5.0 + seed * 12.0 + p.y * 6.0);
+    p += vec2(-0.42 - 0.3 * seed, -0.16 + 0.12 * wave) * away;
+    ang += away * (seed - 0.35) * 7.0;
+    hs *= mix(1.5, 1.0, e);
+    alpha *= smoothstep(0.0, 0.12, g);
   } else if (u.time.w > 0.5) {
-    hs *= e * (1.0 + 0.35 * sin(g * PI));
+    hs *= e * (1.0 + 0.22 * sin(g * PI));
+    alpha *= smoothstep(0.0, 0.25, g);
   }
   for (int i = 0; i < 4; i++) {
     vec4 k = u.poke[i];
@@ -263,19 +318,21 @@ void main() {
   }
   vec4 gr = grade(src, centre, seed);
   vec3 rgb = gr.rgb;
-  if (words) alpha *= gr.a; else rgb = mix(u.bg.rgb, rgb, gr.a);
+  if (words) alpha *= mix(gr.a, 1.0, u.blit.w); else rgb = mix(u.bg.rgb, rgb, gr.a);
   rgb *= 0.93 + 0.14 * fract(seed * 7.31);
   vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;
   vec2 grow = vec2(1.0, 1.0 + (words ? 0.0 : abs(ab.y) * 0.67));
   float c = cos(ang);
   float s = sin(ang);
   vec2 q = corner * grow * hs;
-  p += vec2(q.x * c - q.y * s, q.x * s + q.y * c);
+  vec2 turned = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
+  vAt = centre + turned;
+  p += turned;
   gl_Position = vec4(p * u.view.xy + u.view.zw, 0.0, 1.0);
   vUv = corner * grow;
   vCol = vec4(rgb, alpha);
   vRot = vec2(c, s);
-  vMisc = vec4(e, ab.y, floor(extra.x * 255.0 + 0.5), hs.y * 2.0 * u.px.w);
+  vMisc = vec4(e, words ? extra.z : ab.y, floor(extra.x * 255.0 + 0.5), hs.y * 2.0 * u.px.w);
 }
 `;
 
@@ -285,21 +342,28 @@ in vec2 vUv;
 flat in vec4 vCol;
 flat in vec2 vRot;
 flat in vec4 vMisc;
+in vec2 vAt;
 out vec4 frag;
 void main() {
   bool words = u.time.z > 0.5;
   float y = vUv.y + (words ? 0.0 : vMisc.y * (vUv.x * vUv.x - 0.33));
-  vec4 t = texture(atlas, vec3(vec2(vUv.x, y) * 0.5 + 0.5, vMisc.z));
+  float across = (vUv.x * 0.5 + 0.5) * (words ? vMisc.y : 1.0);
+  vec4 t = texture(atlas, vec3(across, y * 0.5 + 0.5, vMisc.z));
   float w = max(fwidth(t.r), 0.0001);
   if (words) {
-    float sharp = clamp((t.r - 0.5 + u.look.y) / w + 0.5, 0.0, 1.0);
+    vec4 g = grade(textureLod(photo, vAt / vec2(u.px.z, 1.0), 0.0).rgb, vAt, 0.5);
+    float l = u.tone.w > 1.5 ? g.a : dot(g.rgb, vec3(0.3, 0.59, 0.11));
+    float bold = u.look.y + (l - 0.45) * 0.2 * u.blit.w;
+    float sharp = clamp((t.r - 0.5 + bold) / w + 0.5, 0.0, 1.0);
     float ink = mix(2.1, 1.0, smoothstep(3.0, 16.0, vMisc.w));
-    float soft = clamp(t.g * (1.0 + u.look.y * 3.0) * ink, 0.0, 1.0);
+    float soft = clamp(t.g * (1.0 + bold * 3.0) * ink, 0.0, 1.0);
     float a = mix(soft, sharp, smoothstep(40.0, 90.0, vMisc.w)) * vCol.a;
-    frag = vec4(vCol.rgb * mix(t.b, 1.0, 0.25) * a, a);
+    a *= mix(1.0, g.a, u.blit.w) * smoothstep(0.4, 0.8, subject(vAt));
+    if (u.time.w < 0.5) a *= smoothstep(0.0, 0.2, vMisc.x * 1.2 - (vUv.x * 0.5 + 0.5));
+    frag = vec4(mix(vCol.rgb, g.rgb, u.blit.w) * mix(t.b, 1.0, 0.25) * a, a);
     return;
   }
-  float a = t.r * vCol.a;
+  float a = t.r * vCol.a * u.under.z;
   if (u.time.w < 0.5) a *= smoothstep(0.0, 0.25, vMisc.x * 1.3 - (vUv.x * 0.5 + 0.5));
   vec2 n = t.ba * 2.0 - 1.0;
   float lit = -(n.x * vRot.x - n.y * vRot.y) * 0.6 - (n.x * vRot.y + n.y * vRot.x) * 0.8;
@@ -321,11 +385,25 @@ void main() {
 export const GLSL_BACKDROP_FS = GLSL_COMMON + /* glsl */ `
 in vec2 ndc;
 out vec4 frag;
+float hash(vec2 p) {
+  vec2 q = fract(p * vec2(0.1031, 0.1130));
+  vec2 r = q + dot(q, q.yx + 33.33);
+  return fract((r.x + r.y) * r.x * 7.0);
+}
+float value(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 s = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), s.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), s.x), s.y);
+}
 void main() {
   vec2 p = (ndc - u.view.zw) / u.view.xy;
   vec4 g = grade(textureLod(photo, p / vec2(u.px.z, 1.0), 0.0).rgb, p, 0.1);
-  float amount = u.under.x * mix(1.0, spotlight(p), u.under.y);
-  frag = vec4(mix(u.bg.rgb * u.bg.a, mix(u.bg.rgb, g.rgb, g.a), amount), mix(u.bg.a, 1.0, amount));
+  float amount = u.under.x * spotlight(p) * subject(p) * float(p.x >= 0.0 && p.y >= 0.0 && p.x <= u.px.z && p.y <= 1.0);
+  float tooth = value(p * 420.0) * 0.6 + value(p * vec2(38.0, 210.0)) * 0.4 - 0.5;
+  float rim = (1.0 - smoothstep(0.8, 1.0, abs(ndc.x))) * (1.0 - smoothstep(0.8, 1.0, abs(ndc.y)));
+  vec3 paper = clamp(u.bg.rgb + tooth * rim * u.under.y, 0.0, 1.0);
+  frag = vec4(mix(paper * u.bg.a, mix(paper, g.rgb, g.a), amount), mix(u.bg.a, 1.0, amount));
 }
 `;
 

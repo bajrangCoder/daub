@@ -14,7 +14,7 @@ async function stage(w: number, h: number) {
   try {
     if (Math.max(w, h) > gfx.maxSize) throw new Error('That size is too big for this device. Pick a smaller one.');
     comp.resize(w, h);
-    gfx.setPhoto(studio.crop);
+    gfx.setPhoto(studio.crop, useStore.getState().person ? studio.cropMask : null);
     comp.setScene(scene);
   } catch (e) {
     comp.destroy();
@@ -73,6 +73,26 @@ export interface VideoOptions {
   signal: AbortSignal;
 }
 
+/** Where the person is, as fractions of the picture. */
+function subjectBox(mask: HTMLCanvasElement) {
+  const n = 96;
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(mask, 0, 0, n, n);
+  const d = ctx.getImageData(0, 0, n, n).data;
+  let [x0, y0, x1, y1] = [n, n, 0, 0];
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++)
+      if (d[(y * n + x) * 4] > 128) {
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x + 1);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y + 1);
+      }
+  return x1 ? { x0: x0 / n, y0: y0 / n, x1: x1 / n, y1: y1 / n } : null;
+}
+
 const even = (n: number) => Math.round(n / 2) * 2;
 
 /** The painting process as a film: rendered frame by frame, so it never stutters. */
@@ -90,31 +110,46 @@ export async function renderVideo(o: VideoOptions): Promise<Blob> {
     film.height = h;
     const ctx = film.getContext('2d', { alpha: false })!;
     const captionRoom = o.caption && o.shape === 'reel' ? 150 : 0;
-    const s = Math.min((h - captionRoom * 2) / 1, w / A);
-    const view: View = { s, ox: Math.round((w - s * A) / 2), oy: Math.round((h - s) / 2) };
+    const box = o.shape === 'reel' && look.cut && useStore.getState().person ? subjectBox(studio.cropMask) : null;
+    let s = Math.min(h - captionRoom * 2, w / A);
+    let ox = (w - s * A) / 2;
+    let oy = (h - s) / 2;
+    if (box) {
+      // A cut-out person fills the frame by their own width, standing on its bottom edge.
+      s = Math.min((h * (o.caption ? 0.8 : 0.86)) / (1 - box.y0), (w * 1.04) / ((box.x1 - box.x0) * A), (w / A) * 1.6);
+      ox = w / 2 - ((box.x0 + box.x1) / 2) * A * s;
+      oy = box.y1 > 0.97 ? h - s + 4 : h / 2 - ((box.y0 + box.y1) / 2) * s;
+    }
+    const base: View = { s, ox, oy };
     const fps = 30;
-    const total = scene.duration + growTime(look) + 1.6;
+    const total = scene.duration + growTime(look) + 2.2;
     const frames = Math.ceil(total * fps);
     const light = parseInt(look.bg.slice(1, 3), 16) > 128;
-    await document.fonts.load('400 60px "Bagel Fat One"').catch(() => []);
+    await document.fonts.load('400 60px "Caveat Brush"').catch(() => []);
 
     const paint = (i: number) => {
       ctx.fillStyle = look.bg;
       ctx.fillRect(0, 0, w, h);
-      comp.draw(look, view, i / fps);
+      // Once the picture is finished, lean in very slightly so the ending never freezes.
+      const t = i / fps;
+      const p = Math.max(0, (t - scene.duration) / (total - scene.duration));
+      const k = 1 + 0.035 * p * p * (3 - 2 * p);
+      const fx = base.ox + look.focus[0] * A * s;
+      const fy = base.oy + look.focus[1] * s;
+      comp.draw(look, k === 1 ? base : { s: s * k, ox: fx + (base.ox - fx) * k, oy: fy + (base.oy - fy) * k }, t);
       ctx.drawImage(canvas, 0, 0);
       if (o.caption) {
-        let size = Math.round(w * 0.062);
-        ctx.font = `400 ${size}px "Bagel Fat One", sans-serif`;
+        let size = Math.round(w * 0.085);
+        ctx.font = `400 ${size}px "Caveat Brush", cursive`;
         size = Math.floor(size * Math.min(1, (w * 0.86) / ctx.measureText(o.caption).width));
-        ctx.font = `400 ${size}px "Bagel Fat One", sans-serif`;
+        ctx.font = `400 ${size}px "Caveat Brush", cursive`;
         ctx.textAlign = 'center';
         ctx.lineJoin = 'round';
         ctx.lineWidth = size * 0.3;
         ctx.strokeStyle = look.bg;
-        ctx.fillStyle = light ? '#1a1a22' : '#ffe08a';
+        ctx.fillStyle = light ? '#1f1815' : '#f6f1ea';
         // Reel apps cover the very top, so the caption sits a little lower.
-        const y = o.shape === 'reel' ? Math.max(h * 0.12, view.oy - size * 0.9) : size * 1.7;
+        const y = o.shape === 'reel' ? Math.max(h * 0.12, oy + (box?.y0 ?? 0) * s - size * 0.8) : size * 1.7;
         ctx.strokeText(o.caption, w / 2, y);
         ctx.fillText(o.caption, w / 2, y);
       }
