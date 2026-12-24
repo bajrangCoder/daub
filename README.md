@@ -20,7 +20,8 @@ Needs a recent Node.js. Opens in any browser with WebGPU or WebGL2.
 - **Twenty looks**: twelve painted (Petals, Oil, Pencil, Blossom, Palette knife, Pop art...) and eight written in your own words, in any language or emoji (Handwritten, Neon, Newsprint, Confetti...).
 - **Photo film**: two to eight photos in one film. The strokes of each picture fly off and form the next.
 - **Gift**: a whole letter, up to 4,000 characters, written across the portrait in reading order, with a name and a small line under it. Five papers.
-- **Background**: one button keeps the whole photo or only the person. The choice sticks.
+- **Background**: one button removes the background or brings the full photo back. The choice sticks.
+- **Faces**: found wherever they are in the photo, also small or off to the side, and painted with the finest strokes.
 - **Cut-out brush**: paint to keep or remove parts. It stops at edges, and works on pets and objects too.
 - **Animation**: every look opens close on the face and pulls back as the picture fills in.
 - **Touch**: drag to stir the paint, pinch or double-tap to zoom, hold to see the photo, or rub to paint it yourself.
@@ -41,6 +42,7 @@ Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop photos anywhere.
 | `src/engine/gen/running.ts` | Runs whole phrases along hair, jaw and folds; also the typed page and gift letters |
 | `src/engine/gen/words.ts` | Splits word tiles where the photo has detail, hitting the requested count |
 | `src/engine/cutout.ts` | Finds the person (MediaPipe, served from this site); `gen/image.ts` sharpens the edge |
+| `src/engine/faces.ts` | Finds faces (MediaPipe, served from this site), so detail goes where it matters |
 | `src/engine/gen/atlas.ts` | Brush textures and word distance fields |
 | `src/engine/worker.ts` | Runs all of the above off the main thread |
 | `src/engine/webgpu.ts`, `webgl.ts` | Two renderers behind one interface (`gfx.ts`) |

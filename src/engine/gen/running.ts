@@ -1,5 +1,5 @@
 import type { GenParams, GenResult } from '../types';
-import { blur, edgeDir, maskReader, noise, resize, rng, tensor, type Photo } from './image';
+import { blur, edgeDir, maskReader, nearFace, noise, resize, rng, tensor, type Photo } from './image';
 import { Packer } from './pack';
 
 /** Sentences that keep their words in reading order. */
@@ -50,6 +50,8 @@ export function flowWords(photo: Photo, p: GenParams): GenResult {
   const long = Math.max(1, aspect);
   const fx = p.focus[0] * aspect;
   const fy = p.focus[1];
+
+  const face = nearFace(p, 0.9);
 
   // Direction field, blurred as vectors so neighbouring lines run side by side.
   const t = blur(tensor(img), w, h, 5, 3);
@@ -145,7 +147,7 @@ export function flowWords(photo: Photo, p: GenParams): GenResult {
           // Lines may climb and dive, but never turn upside down.
           if (mx < 0 || my < 0 || mx > aspect || my > 1 || Math.cos(a) < -0.12) break;
           if (inside(mx / aspect, my) < 0.3) break;
-          const near = Math.exp(-((mx - fx) ** 2 + (my - fy) ** 2) / (long * long * 0.016));
+          const near = face(mx, my);
           const busy = Math.min(1, field[cell(mx, my) * 3 + 2] * 0.9 + near * 1.1);
           if (k > (SIZES - 0.4) * (1 - busy)) break;
           if (!rect(mx, my, hx * 0.97, hy * 0.72, a, false)) break;

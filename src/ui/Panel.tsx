@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Brush, Crop, Eraser, FlipHorizontal2, ImageIcon, ImagePlus, Plus, Redo2, RotateCw, Share, Shuffle, SlidersHorizontal, Trash2, Undo2, WandSparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Brush, Crop, Eraser, FlipHorizontal2, ImageIcon, ImagePlus, Plus, Redo2, RotateCw, Scissors, Share, Shuffle, SlidersHorizontal, Trash2, Undo2, WandSparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { BrushId, LayoutId, MoveId, OrderId } from '../engine/types';
 import { PACES, type PaceId } from '../engine/film';
@@ -123,11 +123,11 @@ function Background() {
   const fix = () => ui({ panel: 'mask', rub: false });
   return (
     <div className="bg">
-      {!shown && <button type="button" className="icon" aria-label="Fix the cut-out" title="Fix the cut-out" onClick={fix}><Brush /></button>}
+      {!shown && person && <button type="button" className="icon" aria-label="Fix the cut-out" title="Fix the cut-out" onClick={fix}><Brush /></button>}
       <button
-        type="button" className="chip" aria-pressed={shown} title={shown ? 'Hide the background' : 'Show the background'}
-        onClick={() => (person || film ? edit({ cut: !cut }) : fix())}
-      ><ImageIcon /> Background</button>
+        type="button" className="chip"
+        onClick={() => (person || film ? edit({ cut: !cut }) : void studio.removeBackground())}
+      >{shown ? <><Scissors /> Remove background</> : <><ImageIcon /> Full photo</>}</button>
     </div>
   );
 }

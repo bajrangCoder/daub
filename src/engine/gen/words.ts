@@ -1,5 +1,5 @@
 import type { GenParams, GenResult } from '../types';
-import { maskReader, resize, rng, type Photo, type Rgb } from './image';
+import { maskReader, nearFace, resize, rng, type Photo, type Rgb } from './image';
 import { flowWords, rowWords, zoomKey } from './running';
 import { Packer } from './pack';
 
@@ -84,6 +84,7 @@ export function generateWords(
   const fx = p.focus[0] * aspect;
   const fy = p.focus[1];
   const long = Math.max(1, aspect);
+  const face = nearFace(p, 1.73);
   let phrases = 0;
 
   const mosaic = !p.live && (p.layout === 'mosaic' || p.layout === 'confetti');
@@ -99,8 +100,7 @@ export function generateWords(
   const BINS = 8192;
   const want = (x: number, y: number, hw: number, hh: number, parent: number, jitter: number) => {
     const dev = sums.box(x * sx, y * sy, hw * sx, hh * sy)[3];
-    const d2 = ((x - fx) ** 2 + (y - fy) ** 2) / (long * long * 0.06);
-    const m = (dev + 0.012) * (1 + 1.6 * Math.exp(-d2)) * Math.pow(hw / cw, 0.35) * (0.8 + jitter * 0.4);
+    const m = (dev + 0.012) * (1 + 1.6 * face(x, y)) * Math.pow(hw / cw, 0.35) * (0.8 + jitter * 0.4);
     return Math.min(parent, m, 0.9999);
   };
   const jit = (x: number, y: number) => {

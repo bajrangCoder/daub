@@ -1,5 +1,5 @@
 import type { GenParams, GenResult } from '../types';
-import { bleed, blur, edgeDir, maskReader, noise, resize, rng, tensor, type Photo, type Rgb } from './image';
+import { bleed, blur, edgeDir, maskReader, nearFace, noise, resize, rng, tensor, type Photo, type Rgb } from './image';
 import { Packer } from './pack';
 
 export const BRUSH_LAYERS = 4;
@@ -42,19 +42,25 @@ export function generatePaint(
   const rand = rng(p.seed);
   const shape = SHAPE[p.brush];
   const hand = HAND[p.brush] ?? { shade: 0.06, fine: 0 };
-  const out = new Packer(p.strokes);
+  // Faces have strokes of their own, so a busy background can't use them up.
+  const spare = p.faces.length ? Math.round(p.strokes * 0.6) : 0;
+  const out = new Packer(p.strokes + spare);
+  let faceWork = 0;
   const unit = 1 / h;
   const grad = tensor(img);
   const painted = new Float32Array(w * h * 3).fill(-1);
   const long = Math.max(w, h);
   const fx = p.focus[0] * w;
   const fy = p.focus[1] * h;
+  const face = nearFace(p);
+  // Someone further away gets finer strokes all over, or their body would be a few blobs.
+  const far = p.faces.length ? Math.min(1, Math.max(0.45, p.faces[0][2] / Math.max(1, p.aspect) / 0.14)) : 1;
   const layerEnds: number[] = [];
   // How badly bare canvas needs covering. Loose paintings are allowed to keep their gaps.
   const bare = 2 * Math.max(0, 1 - p.loose * 2.4) ** 2;
 
   let R = long * 0.05 * p.size;
-  for (let layer = 0; layer < 9 && out.n < p.strokes && R > 0.75; layer++, R *= 0.56) {
+  for (let layer = 0; layer < 9 && out.n < p.strokes + spare && R > 0.75; layer++, R *= 0.56) {
     const ref: Rgb = { w, h, d: blur(img.d, w, h, R * 0.42, 3) };
     const flow = blur(grad, w, h, Math.max(1, R * 0.8), 3);
     // The big underpainting strokes decide how much canvas stays bare.
@@ -65,16 +71,16 @@ export function generatePaint(
     const cx = new Float32Array(cols * rows);
     const cy = new Float32Array(cols * rows);
     const ce = new Float32Array(cols * rows);
+    const onFace = new Uint8Array(cols * rows);
     let cn = 0;
     const threshold = layer === 0 ? -1 : 0.035;
     const sub = Math.max(1, step / 4);
 
     for (let gy = 0; gy < rows; gy++) {
       for (let gx = 0; gx < cols; gx++) {
-        const d2 = (((gx + 0.5) * step - fx) ** 2 + ((gy + 0.5) * step - fy) ** 2) / (long * long * 0.02);
-        const near = Math.exp(-d2);
+        const near = face((gx + 0.5) * step * unit, (gy + 0.5) * step * unit);
         // Fine work goes to the face; elsewhere the strokes stay big enough to be seen.
-        if (R < long * hand.fine * p.size * (1 - near * 1.6)) continue;
+        if (R < long * hand.fine * far * p.size * (1 - near * 1.6)) continue;
         // Error of this cell, and the worst pixel in it.
         let sum = 0;
         let cnt = 0;
@@ -111,14 +117,19 @@ export function generatePaint(
         cx[cn] = bx;
         cy[cn] = by;
         ce[cn] = err * (1 + 1.5 * near);
+        onFace[cn] = spare && near > 0.45 ? 1 : 0;
         cn++;
       }
     }
 
     // Over budget: keep the strokes that fix the most.
     let pick = Array.from({ length: cn }, (_, i) => i);
-    const room = p.strokes - out.n;
-    if (cn > room) pick = pick.sort((a, b) => ce[b] - ce[a]).slice(0, room);
+    const best = (list: number[], room: number) => (list.length > room ? list.sort((a, b) => ce[b] - ce[a]).slice(0, Math.max(0, room)) : list);
+    const faces = best(pick.filter((i) => onFace[i]), p.strokes + spare - out.n);
+    faceWork += faces.length;
+    // What faces take beyond their own share comes out of the common one.
+    const rest = best(pick.filter((i) => !onFace[i]), p.strokes - (out.n + faces.length - Math.min(spare, faceWork)));
+    pick = [...faces, ...rest];
 
     // Order inside the layer, so painting order and overlap agree.
     const s = 5 / long;

@@ -2,27 +2,30 @@ import { readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
-/** Serves the person cut-out model from our own origin, so photos and requests stay local. */
-function cutoutFiles(): Plugin {
-  const dir = new URL('./node_modules/@mediapipe/selfie_segmentation/', import.meta.url);
-  const files = [
-    'selfie_segmentation.js', 'selfie_segmentation.binarypb', 'selfie_segmentation.tflite',
-    'selfie_segmentation_solution_simd_wasm_bin.js', 'selfie_segmentation_solution_simd_wasm_bin.wasm',
-    'selfie_segmentation_solution_wasm_bin.js', 'selfie_segmentation_solution_wasm_bin.wasm',
-  ];
+const solution = (name: string) => [`${name}.js`, `${name}_solution_simd_wasm_bin.js`, `${name}_solution_simd_wasm_bin.wasm`, `${name}_solution_wasm_bin.js`, `${name}_solution_wasm_bin.wasm`];
+const MODELS: Record<string, { from: string; files: string[] }> = {
+  cutout: { from: 'selfie_segmentation', files: [...solution('selfie_segmentation'), 'selfie_segmentation.binarypb', 'selfie_segmentation.tflite'] },
+  faces: { from: 'face_detection', files: [...solution('face_detection'), 'face_detection_short.binarypb', 'face_detection_short_range.tflite', 'face_detection_full.binarypb', 'face_detection_full_range_sparse.tflite'] },
+};
+
+/** Serves the cut-out and face models from our own origin, so photos and requests stay local. */
+function modelFiles(): Plugin {
+  const read = (dir: string, f: string) => readFileSync(new URL(`./node_modules/@mediapipe/${MODELS[dir].from}/${f}`, import.meta.url));
   const types: Record<string, string> = { js: 'text/javascript', wasm: 'application/wasm' };
   return {
-    name: 'cutout-files',
+    name: 'model-files',
     configureServer(server) {
-      server.middlewares.use('/cutout', (req, res, next) => {
-        const name = (req.url ?? '').slice(1).split('?')[0];
-        if (!files.includes(name)) return next();
-        res.setHeader('Content-Type', types[name.split('.').pop()!] ?? 'application/octet-stream');
-        res.end(readFileSync(new URL(name, dir)));
-      });
+      for (const dir of Object.keys(MODELS))
+        server.middlewares.use(`/${dir}`, (req, res, next) => {
+          const name = (req.url ?? '').slice(1).split('?')[0];
+          if (!MODELS[dir].files.includes(name)) return next();
+          res.setHeader('Content-Type', types[name.split('.').pop()!] ?? 'application/octet-stream');
+          res.end(read(dir, name));
+        });
     },
     generateBundle() {
-      for (const f of files) this.emitFile({ type: 'asset', fileName: `cutout/${f}`, source: readFileSync(new URL(f, dir)) });
+      for (const [dir, { files }] of Object.entries(MODELS))
+        for (const f of files) this.emitFile({ type: 'asset', fileName: `${dir}/${f}`, source: read(dir, f) });
     },
   };
 }
@@ -36,7 +39,7 @@ function siteUrl(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), cutoutFiles(), siteUrl()],
+  plugins: [react(), modelFiles(), siteUrl()],
   worker: { format: 'es' },
   build: { target: 'es2022', chunkSizeWarningLimit: 900 },
 });

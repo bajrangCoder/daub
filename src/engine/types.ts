@@ -48,6 +48,8 @@ export interface GenParams {
   seed: number;
   order: OrderId;
   focus: [number, number];
+  /** Faces in the picture: x and y as fractions, half height as a fraction of its height. */
+  faces: [number, number, number][];
   /** Camera mode: an even layout that does not depend on the photo. */
   live: boolean;
   /** Leave the background out. */

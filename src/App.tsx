@@ -1,6 +1,7 @@
 import { Camera, Film, Gift, ImagePlus, Info, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadCutout } from './engine/cutout';
+import { loadFaces } from './engine/faces';
 import { readPhoto } from './engine/photo';
 import { MAX_SHOTS, studio } from './engine/studio';
 import { Thumbs } from './engine/thumbs';
@@ -80,8 +81,8 @@ export function App() {
         if (!s.live && s.isSample) return studio.setPhoto(photo, true, mask);
       })
       .catch(() => ui({ working: null }));
-    // Fetch the cut-out model while the sample plays, so the first real photo is quick.
-    setTimeout(() => void loadCutout().catch(() => {}), 4000);
+    // Fetch the cut-out and face models while the sample plays, so the first real photo is quick.
+    setTimeout(() => void loadCutout().catch(() => {}).then(loadFaces).catch(() => {}), 4000);
   }, [ui]);
 
   // The page takes the colour of the picture, so the art has no edges.

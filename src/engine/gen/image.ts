@@ -1,5 +1,7 @@
 /** Small numeric image helpers shared by the generators. All run in the worker. */
 
+import type { GenParams } from '../types';
+
 export interface Rgb {
   w: number;
   h: number;
@@ -246,4 +248,20 @@ export function refineMask(px: Uint8ClampedArray, mask: Uint8ClampedArray, w: nu
     out[i * 4 + 3] = 255;
   }
   return out.buffer;
+}
+
+/**
+ * How close a place is to a face, 0 to 1. Places are in art space (height 1). The fine area
+ * grows and shrinks with each face. Without faces it is a circle around the focus point.
+ */
+export function nearFace(p: GenParams, spread = 1): (x: number, y: number) => number {
+  const base = Math.max(1, p.aspect) * 0.1414;
+  const spots = p.faces.length
+    ? p.faces.map(([x, y, r]) => ({ x: x * p.aspect, y, s: Math.min(1.7 * r, Math.max(base, 1.1 * r)) * spread }))
+    : [{ x: p.focus[0] * p.aspect, y: p.focus[1], s: base * spread }];
+  return (x, y) => {
+    let d = Infinity;
+    for (const f of spots) d = Math.min(d, ((x - f.x) ** 2 + (y - f.y) ** 2) / (f.s * f.s));
+    return Math.exp(-d);
+  };
 }

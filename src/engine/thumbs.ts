@@ -74,7 +74,7 @@ export class Thumbs {
         this.atlases.set(key, a);
       }
       const r = await this.client.generate({
-        mode: s.mode, aspect: A, seed: 3, order: 'sparkle', focus: [0.5, 0.42], live: false, cut: s.cut,
+        mode: s.mode, aspect: A, seed: 3, order: 'sparkle', focus: [0.5, 0.42], faces: [], live: false, cut: s.cut,
         brush: s.brush, strokes: Math.round(s.strokes * 0.45), size: s.size * 1.25, loose: s.loose * 0.4,
         words: Math.min(9000, Math.round(s.words * 0.07)), layout: s.layout, tiles: a.tiles,
       });

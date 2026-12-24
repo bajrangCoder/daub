@@ -1,4 +1,5 @@
-import { cutoutInto } from './cutout';
+import { cutoutInto, loadCutout } from './cutout';
+import { findFaces, frameFaces, type Face } from './faces';
 import { Film, type Reel } from './film';
 import { balance, clampFrame, cropInto, cropSize, guessFocus } from './photo';
 import { GenClient } from './client';
@@ -43,6 +44,9 @@ interface Shot {
   maskSource: HTMLCanvasElement | null;
   maskAuto: HTMLCanvasElement | null;
   frame: Frame;
+  /** Faces in the whole photo, and in the crop. */
+  faces: Face[];
+  near: [number, number, number][];
   focus: [number, number];
   crop: HTMLCanvasElement;
   cropMask: HTMLCanvasElement;
@@ -238,13 +242,14 @@ export class Studio {
   private async makeShot(src: HTMLCanvasElement, sample: boolean, ready: HTMLCanvasElement | null, says: string, wanted: () => boolean): Promise<Shot | null> {
     const { ui, frame } = useStore.getState();
     ui({ working: says });
-    const mask = ready ?? (await this.findPerson(src).catch((e) => (console.warn('No cut-out', e), null)));
+    const faces = ready ? [] : await this.lookForFaces(src);
+    const mask = ready ?? (await this.findPerson(src, faces).catch((e) => (console.warn('No cut-out', e), null)));
     if (!wanted()) return null;
     balance(src, mask);
     const shot: Shot = {
       id: shotId++, source: src, maskSource: mask, maskAuto: mask, sample,
       frame: { ...frame, zoom: 1, x: 0.5, y: 0.5, turns: 0, flip: false },
-      focus: [0.5, 0.42], crop: document.createElement('canvas'), cropMask: document.createElement('canvas'), url: '', scene: null, key: '',
+      faces, near: [], focus: [0.5, 0.42], crop: document.createElement('canvas'), cropMask: document.createElement('canvas'), url: '', scene: null, key: '',
     };
     this.frameShot(shot);
     return shot;
@@ -254,7 +259,8 @@ export class Studio {
   private frameShot(shot: Shot) {
     cropInto(shot.crop, shot.source, shot.frame);
     if (shot.maskSource) cropInto(shot.cropMask, shot.maskSource, shot.frame, [shot.crop.width, shot.crop.height]);
-    shot.focus = guessFocus(shot.crop, shot.maskSource ? shot.cropMask : null);
+    shot.near = frameFaces(shot.faces, shot.source, shot.frame);
+    shot.focus = shot.near.length ? [shot.near[0][0], shot.near[0][1]] : guessFocus(shot.crop, shot.maskSource ? shot.cropMask : null);
     shot.scene = null;
     const c = document.createElement('canvas');
     c.width = c.height = 112;
@@ -385,7 +391,7 @@ export class Studio {
       const aspect = shot.crop.width / shot.crop.height;
       this.sendPhoto(shot);
       const r = await this.client.generate({
-        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: shot.focus, live: false, cut: s.cut,
+        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: shot.focus, faces: shot.near, live: false, cut: s.cut,
         brush: s.brush, strokes: s.strokes, size: s.size, loose: s.loose, words, layout: s.layout, tiles,
       });
       // A newer look was picked: that run takes over.
@@ -417,29 +423,98 @@ export class Studio {
     void this.client.photo(read(shot.crop), shot.maskSource && read(shot.cropMask)).catch(() => {});
   }
 
-  private async findPerson(src: HTMLCanvasElement): Promise<HTMLCanvasElement | null> {
-    const k = Math.min(1, 720 / Math.max(src.width, src.height));
-    const w = Math.round(src.width * k);
-    const h = Math.round(src.height * k);
+  private async lookForFaces(src: HTMLCanvasElement): Promise<Face[]> {
+    try {
+      // Both models unpack through the same globals, so this one waits its turn.
+      await soon(loadCutout().catch(() => null));
+      return await soon(findFaces(src));
+    } catch (e) {
+      console.warn('No face search', e);
+      return [];
+    }
+  }
+
+  /** The person mask of one part of a photo, and how much of that part it covers. */
+  private async segment(src: HTMLCanvasElement, x: number, y: number, width: number, height: number) {
+    const k = Math.min(1, 720 / Math.max(width, height));
+    const w = Math.round(width * k);
+    const h = Math.round(height * k);
     const small = document.createElement('canvas');
     small.width = w;
     small.height = h;
     const ctx = small.getContext('2d', { willReadFrequently: true })!;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(src, 0, 0, w, h);
+    ctx.drawImage(src, x, y, width, height, 0, 0, w, h);
     const raw = document.createElement('canvas');
-    // A slow download must never hold the picture back.
-    const late = new Promise<never>((_, no) => setTimeout(() => no(new Error('too slow')), 15000));
-    await Promise.race([cutoutInto(raw, small, w, h), late]);
-    const soft = raw.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h);
-    const fine = await this.client.refine(ctx.getImageData(0, 0, w, h), soft);
-    const px = new Uint8ClampedArray(fine);
+    let soft!: ImageData;
+    // The model's first answer can come back blank on phones; ask once more before believing it.
+    for (let i = 0; i < 2; i++) {
+      await soon(cutoutInto(raw, small, w, h));
+      soft = raw.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, w, h);
+      if (soft.data.some((v, j) => j % 4 === 0 && v > 128)) break;
+    }
+    const px = new Uint8ClampedArray(await this.client.refine(ctx.getImageData(0, 0, w, h), soft));
     let sum = 0;
     for (let i = 0; i < px.length; i += 4) sum += px[i];
-    const cover = sum / (w * h * 255);
-    if (cover < 0.04 || cover > 0.97) return null;
     ctx.putImageData(new ImageData(px, w, h), 0, 0);
-    return small;
+    return { mask: small, cover: sum / (w * h * 255) };
+  }
+
+  /**
+   * Looks at the whole photo, then closely around each face that was missed. `far` also takes
+   * people so small that cutting them out is only right when someone asks for it.
+   */
+  private async findPerson(src: HTMLCanvasElement, faces: Face[], far = false): Promise<HTMLCanvasElement | null> {
+    const { width: W, height: H } = src;
+    const { mask, cover } = await this.segment(src, 0, 0, W, H);
+    const whole = cover >= 0.04 && cover <= 0.97;
+    const ctx = mask.getContext('2d', { willReadFrequently: true })!;
+    const k = mask.width / W;
+    const missed = faces.filter((f) => {
+      if (!far && f.r < H * 0.05) return false;
+      return !whole || ctx.getImageData(Math.min(mask.width - 1, Math.max(0, f.x * k)), Math.min(mask.height - 1, Math.max(0, f.y * k)), 1, 1).data[0] < 128;
+    });
+    if (!missed.length) return whole ? mask : null;
+    const all = document.createElement('canvas');
+    const q = Math.min(1, 1080 / Math.max(W, H));
+    all.width = Math.round(W * q);
+    all.height = Math.round(H * q);
+    const out = all.getContext('2d', { willReadFrequently: true })!;
+    out.fillRect(0, 0, all.width, all.height);
+    if (whole) out.drawImage(mask, 0, 0, all.width, all.height);
+    out.globalCompositeOperation = 'lighten';
+    let found = whole;
+    for (const f of missed.slice(0, 5)) {
+      const x0 = Math.max(0, f.x - f.r * 7);
+      const y0 = Math.max(0, f.y - f.r * 3);
+      const w = Math.min(W, f.x + f.r * 7) - x0;
+      const h = Math.min(H, f.y + f.r * 19) - y0;
+      const part = await this.segment(src, x0, y0, w, h);
+      if (part.cover < 0.03 || part.cover > 0.97) continue;
+      out.drawImage(part.mask, x0 * q, y0 * q, w * q, h * q);
+      found = true;
+    }
+    out.globalCompositeOperation = 'source-over';
+    return found ? all : null;
+  }
+
+  /** For the button: tries harder than on opening, and hands over the brush if nobody turns up. */
+  async removeBackground() {
+    const { shot } = this;
+    const { ui } = useStore.getState();
+    if (!shot) return;
+    ui({ working: 'Finding the person…' });
+    if (!shot.faces.length) shot.faces = await this.lookForFaces(shot.source);
+    const mask = await this.findPerson(shot.source, shot.faces, true).catch(() => null);
+    if (this.shot !== shot) return;
+    ui({ working: null });
+    if (!mask) return ui({ panel: 'mask', rub: false, notice: 'No person found here. Paint over what you want to keep.' });
+    shot.maskSource = shot.maskAuto = mask;
+    const { settings } = useStore.getState();
+    this.switching = true;
+    useStore.setState({ person: true, settings: { ...settings, cut: true } });
+    this.switching = false;
+    this.applyFrame(true);
   }
 
   private applyFrame(play: boolean) {
@@ -518,7 +593,7 @@ export class Studio {
       if (!live && this.shot && this.sent !== this.crop) this.sendPhoto(this.shot);
       const aspect = this.crop.width / this.crop.height;
       const params: GenParams = {
-        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: s.focus, live, cut: s.cut,
+        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: s.focus, faces: live ? [] : this.shot?.near ?? [], live, cut: s.cut,
         brush: s.brush, strokes: s.strokes, size: s.size, loose: s.loose,
         words: isTouch ? Math.min(s.words, 400000) : s.words, layout: s.layout, tiles,
       };
@@ -1343,6 +1418,11 @@ export class Studio {
       await new Promise(requestAnimationFrame);
     }
   }
+}
+
+/** A slow download must never hold the picture back. */
+function soon<T>(job: Promise<T>): Promise<T> {
+  return Promise.race([job, new Promise<never>((_, no) => setTimeout(() => no(new Error('too slow')), 15000))]);
 }
 
 /** A smaller copy, or the same canvas when it is small enough. */
