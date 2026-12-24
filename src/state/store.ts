@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { PaceId } from '../engine/film';
 import type { Backend } from '../engine/gfx';
 import type { MaskTool } from '../engine/maskbrush';
 import { FRAME0, LETTERS, LOOKS, lookById, type Frame, type Settings } from './settings';
@@ -32,6 +33,12 @@ interface Ui {
   notice: string | null;
   saving: boolean;
   thumbs: Record<string, string>;
+  /** Several photos in one film. */
+  film: boolean;
+  shots: { id: number; url: string }[];
+  /** Which of them is being edited. */
+  shot: number;
+  pace: PaceId;
 }
 
 interface Store extends Snapshot, Ui {
@@ -85,6 +92,7 @@ export const useStore = create<Store>((set, get) => {
     lastKey = '';
     set({
       ...snap,
+      before: lookById(snap.lookId).gift ? s.before : snap.lookId,
       // The letter isn't part of the history, so the picture always shows it as it is now.
       settings: lookById(snap.lookId).gift ? { ...snap.settings, text: s.card.letter } : snap.settings,
       [from]: s[from].slice(0, -1),
@@ -117,6 +125,10 @@ export const useStore = create<Store>((set, get) => {
     notice: null,
     saving: false,
     thumbs: {},
+    film: false,
+    shots: [],
+    shot: 0,
+    pace: 'easy',
 
     edit: (p) =>
       set((s) => ({

@@ -1,7 +1,7 @@
 import { Check, Copy, Download, Share, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { canShare, download, MAX_EXPORT, PAPERS, renderPrint, renderStill, renderVideo, type PaperId, share, stillSize } from '../engine/export';
-import { studio } from '../engine/studio';
+import { canShare, download, MAX_EXPORT, PAPERS, renderPrint, renderStill, renderVideo, renderWallpaper, type PaperId, share, stillSize, wallpaperSize } from '../engine/export';
+import { isTouch, studio } from '../engine/studio';
 import { isGift, useStore } from '../state/store';
 import { Choices, Toggle } from './Controls';
 
@@ -15,7 +15,7 @@ export function SaveSheet() {
   const [file, setFile] = useState<'pdf' | 'jpg'>('pdf');
   const [shape, setShape] = useState<'reel' | 'art'>('reel');
   const [caption, setCaption] = useState(() => (isGift(useStore.getState()) ? useStore.getState().card.title.trim() : ''));
-  const [size, setSize] = useState<'2048' | '4096' | '8192'>(MAX_EXPORT > 4096 ? '4096' : '2048');
+  const [size, setSize] = useState<'2048' | '4096' | '8192' | 'phone'>(MAX_EXPORT > 4096 ? '4096' : '2048');
   const [clear, setClear] = useState(false);
   const [done, setDone] = useState<{ blob: Blob; url: string; kind: Kind } | null>(null);
   const [progress, setProgress] = useState<number | null>(0);
@@ -45,6 +45,7 @@ export function SaveSheet() {
             print ? print.file
             : kind === 'video'
               ? await renderVideo({ shape, caption: caption.trim(), signal: stop.signal, onProgress: (p) => !stop.signal.aborted && setProgress(p) })
+              : kind === 'picture' && size === 'phone' ? await renderWallpaper()
               : await renderStill(kind === 'profile' ? 2048 : +size, { circle: kind === 'profile', clear, type: +size > 4096 && !clear ? 'jpg' : 'png' });
           if (stop.signal.aborted) return;
           setDone({ blob, url: URL.createObjectURL(view ?? blob), kind });
@@ -65,6 +66,8 @@ export function SaveSheet() {
   useEffect(() => () => void (done && URL.revokeObjectURL(done.url)), [done]);
 
   const busy = progress !== null;
+  const wallpaper = kind === 'picture' && size === 'phone';
+  const sharing = !!done && canShare(done.blob);
   const fits = done?.kind === kind;
   const sizes = (['2048', '4096', '8192'] as const).filter((v) => +v <= MAX_EXPORT);
   return (
@@ -82,7 +85,7 @@ export function SaveSheet() {
           <button type="button" className="icon" aria-label="Close" onClick={() => dlg.current?.close()}><X /></button>
         </header>
 
-        <div className="preview" data-busy={busy || undefined} data-clear={(clear && (kind === 'picture' || kind === 'profile')) || undefined}>
+        <div className="preview" data-busy={busy || undefined} data-clear={(clear && !wallpaper && (kind === 'picture' || kind === 'profile')) || undefined}>
           {done && fits && (kind === 'video' ? <video key={done.url} src={done.url} autoPlay loop muted playsInline /> : <img src={done.url} alt="Your finished picture" />)}
           {busy && <div className="making" role="status"><progress value={kind === 'video' ? progress : undefined} max={1} />{kind === 'video' ? 'Filming your picture…' : 'Making your picture…'}</div>}
           {error && <p className="error" role="alert">{error}</p>}
@@ -96,7 +99,7 @@ export function SaveSheet() {
         )}
         {kind === 'video' && <Choices label="Shape" value={shape} onChange={setShape} options={[{ id: 'reel', label: 'Reel or story' }, { id: 'art', label: 'Same as picture' }]} />}
         {kind === 'picture' && (
-          <Choices label="Size" value={size} onChange={setSize} options={sizes.map((id) => ({ id, label: `${stillSize(+id, false).w} × ${stillSize(+id, false).h}` }))} />
+          <Choices label="Size" value={size} onChange={setSize} options={[...sizes.map((id) => ({ id, label: `${stillSize(+id, false).w} × ${stillSize(+id, false).h}` })), { id: 'phone', label: 'Phone wallpaper' }]} />
         )}
         {kind === 'print' && (
           <>
@@ -104,13 +107,14 @@ export function SaveSheet() {
             <Choices label="File" value={file} onChange={setFile} options={[{ id: 'pdf', label: 'PDF, exact size' }, { id: 'jpg', label: 'JPG, for photo shops' }]} />
           </>
         )}
-        {(kind === 'picture' || kind === 'profile') && <Toggle label="See-through background" on={clear} onChange={setClear} />}
+        {wallpaper && <p className="hint">{`${wallpaperSize().w} × ${wallpaperSize().h}, with room at the top for the clock.`}</p>}
+        {((kind === 'picture' && !wallpaper) || kind === 'profile') && <Toggle label="See-through background" on={clear} onChange={setClear} />}
 
         <div className="sheet-actions">
-          {done && canShare(done.blob) && (
-            <button type="button" className="primary" disabled={busy || !fits} onClick={() => void share(done.blob).catch((e: Error) => e.name !== 'AbortError' && setError('Sharing did not work here. Download it instead.'))}><Share /> Share</button>
+          {sharing && (
+            <button type="button" className="primary" disabled={busy || !fits} onClick={() => done && void share(done.blob).catch((e: Error) => e.name !== 'AbortError' && setError('Sharing did not work here. Download it instead.'))}><Share /> {kind === 'print' || !isTouch ? 'Share' : 'Share to story or status'}</button>
           )}
-          <button type="button" className={done && canShare(done.blob) ? 'secondary' : 'primary'} disabled={busy || !fits} onClick={() => done && download(done.blob)}><Download /> Download</button>
+          <button type="button" className={sharing ? 'secondary' : 'primary'} disabled={busy || !fits} onClick={() => done && download(done.blob)}><Download /> Download</button>
           {done?.blob.type === 'image/png' && fits && 'ClipboardItem' in window && (
             <button
               type="button" className="quiet" disabled={busy}
@@ -118,6 +122,15 @@ export function SaveSheet() {
             >{copied ? <Check /> : <Copy />} {copied ? 'Copied' : 'Copy'}</button>
           )}
         </div>
+        {done && kind !== 'print' && (
+          <p className="hint small">
+            {!isTouch
+              ? 'For a story or status, send the file to your phone, or make it in Daub there and share it straight away.'
+              : sharing
+                ? 'Opens your phone’s share menu. Pick Instagram, WhatsApp or any app, then choose story or status there.'
+                : 'This browser can’t share files. Download it, then add it to your story or status from your gallery.'}
+          </p>
+        )}
       </div>
     </dialog>
   );

@@ -165,7 +165,7 @@ export function maskReader(p: Photo, on: boolean): (u: number, v: number) => num
 }
 
 /** Drops islands: bright clutter behind someone is not a second person. */
-function keepMainFigure(p: Float32Array, w: number, h: number) {
+function keepMainFigure(p: Float32Array, w: number) {
   const label = new Int32Array(p.length);
   const sizes = [0];
   const stack: number[] = [];
@@ -224,7 +224,7 @@ export function refineMask(px: Uint8ClampedArray, mask: Uint8ClampedArray, w: nu
     g[i] = (px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11) / 255;
     p[i] = mask[i * 4] / 255;
   }
-  keepMainFigure(p, w, h);
+  keepMainFigure(p, w);
   const box = (a: Float32Array) => blur(a, w, h, r / 1.2, 1);
   const mg = box(g);
   const mp = box(p);

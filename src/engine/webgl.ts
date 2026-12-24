@@ -1,4 +1,4 @@
-import type { Gfx, Pass } from './gfx';
+import { UNIFORM_BYTES, type Gfx, type Pass } from './gfx';
 import { GLSL_BACKDROP_FS, GLSL_BLIT_FS, GLSL_FULL_VS, GLSL_INSTANCE_FS, GLSL_INSTANCE_VS } from './shaders';
 import { STRIDE, type Atlas } from './types';
 
@@ -13,6 +13,7 @@ export class WebGL2Gfx implements Gfx {
   private ubo: WebGLBuffer;
   private vbo: WebGLBuffer;
   private vboSize = 0;
+  private origin: WebGLBuffer | null = null;
   private vao: WebGLVertexArrayObject;
   private empty: WebGLVertexArrayObject;
   private atlas: WebGLTexture | null = null;
@@ -35,13 +36,13 @@ export class WebGL2Gfx implements Gfx {
     this.blit = this.program(GLSL_FULL_VS, GLSL_BLIT_FS);
     this.ubo = gl.createBuffer();
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.ubo);
-    gl.bufferData(gl.UNIFORM_BUFFER, 256, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.UNIFORM_BUFFER, UNIFORM_BYTES, gl.DYNAMIC_DRAW);
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.ubo);
     this.vbo = gl.createBuffer();
     this.vao = gl.createVertexArray();
     this.empty = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 11; i++) {
       gl.enableVertexAttribArray(i);
       gl.vertexAttribDivisor(i, 1);
     }
@@ -118,6 +119,16 @@ export class WebGL2Gfx implements Gfx {
       this.vboSize = size;
     }
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+  }
+
+  setOrigin(data: ArrayBuffer | null) {
+    const { gl } = this;
+    if (this.origin) gl.deleteBuffer(this.origin);
+    this.origin = null;
+    if (!data) return;
+    this.origin = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.origin);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
   }
 
   patchInstances(first: number, data: Uint32Array<ArrayBuffer>) {
@@ -222,6 +233,13 @@ export class WebGL2Gfx implements Gfx {
       gl.vertexAttribPointer(3, 2, gl.SHORT, true, STRIDE, o + 20);
       gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, STRIDE, o + 24);
       gl.vertexAttribPointer(5, 4, gl.UNSIGNED_BYTE, true, STRIDE, o + 28);
+      // The same strokes in the picture they are leaving.
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.origin ?? this.vbo);
+      gl.vertexAttribPointer(6, 2, gl.FLOAT, false, STRIDE, o);
+      gl.vertexAttribPointer(7, 2, gl.FLOAT, false, STRIDE, o + 8);
+      gl.vertexAttribPointer(8, 2, gl.SHORT, true, STRIDE, o + 20);
+      gl.vertexAttribPointer(9, 4, gl.UNSIGNED_BYTE, true, STRIDE, o + 24);
+      gl.vertexAttribPointer(10, 4, gl.UNSIGNED_BYTE, true, STRIDE, o + 28);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, p.count);
     }
   }

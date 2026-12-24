@@ -1,5 +1,6 @@
 import type { Settings } from '../state/settings';
-import type { Gfx } from './gfx';
+import { UNIFORM_BYTES, type Gfx } from './gfx';
+import type { Flight } from './film';
 import { STRIDE, type Atlas } from './types';
 
 /** Art to pixels: px = art * s + (ox, oy). */
@@ -15,6 +16,7 @@ export interface Scene {
   live: boolean;
 }
 
+type Box = [number, number, number, number];
 export interface Poke { x: number; y: number; r: number; s: number }
 
 const MOVES = { draw: 0, pop: 1, drift: 2 } as const;
@@ -34,7 +36,7 @@ export function growTime(s: Settings) {
  * The opening camera move: start close on the face, then pull away as the picture fills in.
  * It always lands exactly on `v`.
  */
-export function shotView(s: Settings, v: View, aspect: number, duration: number, t: number): View {
+function shotView(s: Settings, v: View, aspect: number, duration: number, t: number): View {
   if (s.close <= 1.001 || t >= duration) return v;
   const p = Math.min(1, Math.max(0, (t / duration - 0.05) / 0.95));
   const e = p * p * p * (p * (p * 6 - 15) + 10);
@@ -53,7 +55,7 @@ export function shotView(s: Settings, v: View, aspect: number, duration: number,
  * offscreen layer, so a frame of animation only costs the strokes moving right now.
  */
 export class Compositor {
-  private u = new Float32Array(new ArrayBuffer(256));
+  private u = new Float32Array(new ArrayBuffer(UNIFORM_BYTES));
   private births: Float32Array = new Float32Array(0);
   private layerCount = -1;
   private layerView: View = { s: 1, ox: 0, oy: 0 };
@@ -64,6 +66,11 @@ export class Compositor {
   pokes: Poke[] = [];
   /** Photo view: fade whatever the cut-out leaves away. */
   masking = false;
+  /** How much of the photo shows through letters and behind the art. Films fade it around a flight. */
+  glass = 1;
+  /** Paper grain stays put on the canvas instead of following the picture. */
+  pinned = false;
+  private layerGlass = 1;
 
   constructor(readonly gfx: Gfx) {}
 
@@ -74,14 +81,15 @@ export class Compositor {
     this.invalidate();
   }
 
-  setScene(scene: Scene, capacity = 0) {
+  setScene(scene: Scene, capacity = 0, flight?: Flight) {
     this.scene = scene;
     this.births = new Float32Array(scene.data);
     if (scene.atlas.key !== this.atlasKey) {
       this.gfx.setAtlas(scene.atlas);
       this.atlasKey = scene.atlas.key;
     }
-    this.gfx.setInstances(scene.data, capacity);
+    this.gfx.setInstances(flight?.to ?? scene.data, capacity);
+    this.gfx.setOrigin(flight?.from ?? null);
     this.invalidate();
   }
 
@@ -102,7 +110,7 @@ export class Compositor {
     return lo;
   }
 
-  private fill(look: Settings, v: View, t: number, photoOnly: boolean) {
+  private fill(look: Settings, v: View, t: number, photoOnly: boolean, fly = -1, map = { k: 1, x: 0, y: 0 }) {
     const { u, gfx, width: W, height: H } = this;
     const sc = this.scene!;
     const words = look.mode === 'words';
@@ -122,22 +130,26 @@ export class Compositor {
     const cut = look.cut && gfx.hasMask && !photoOnly;
     // While the camera is close, the words stand alone in the dark; the glow behind comes later.
     const glow = look.close > 1.001 && !sc.live ? Math.min(1, Math.max(0, (t / dur - 0.45) / 0.55)) : 1;
-    u.set([photoOnly ? 1 : look.peek * glow, look.grain, words ? look.faint : look.opacity, cut ? 1 : this.masking && photoOnly && gfx.hasMask ? 0.86 : 0], 40);
+    u.set([photoOnly ? 1 : look.peek * glow * this.glass, look.grain, words ? look.faint : look.opacity, cut ? this.glass : this.masking && photoOnly && gfx.hasMask ? 0.86 : 0], 40);
     const L = this.layerView;
     const k = L.s / v.s;
-    u.set([k, L.ox - v.ox * k, L.oy - v.oy * k, look.through], 44);
+    u.set([k, L.ox - v.ox * k, L.oy - v.oy * k, look.through * this.glass], 44);
     for (let i = 0; i < 4; i++) {
       const p = this.pokes[i];
       u.set(p ? [p.x, p.y, p.r, p.s] : [0, 0, 1, 0], 48 + i * 4);
     }
+    u.set([fly, map.k, cut ? 1 : u[43], this.pinned ? 1 : 0, map.x, map.y, 0, 0], 64);
   }
 
   /** A cut-out person has no frame, so the art may run past it. A whole photo stays inside. */
-  private scissor(v: View, look?: Settings): [number, number, number, number] {
+  private scissor(v: View, look?: Settings): Box {
     if (look?.cut && this.gfx.hasMask) return [0, 0, this.width, this.height];
+    return this.box(v, this.scene!.aspect);
+  }
+  private box(v: View, aspect: number): Box {
     const x0 = Math.max(0, Math.round(v.ox));
     const y0 = Math.max(0, Math.round(v.oy));
-    const x1 = Math.min(this.width, Math.round(v.ox + v.s * this.scene!.aspect));
+    const x1 = Math.min(this.width, Math.round(v.ox + v.s * aspect));
     const y1 = Math.min(this.height, Math.round(v.oy + v.s));
     return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
   }
@@ -159,6 +171,8 @@ export class Compositor {
     }
     const moved = L.s !== v.s || L.ox !== v.ox || L.oy !== v.oy;
     if (moved && !(reuse && this.layerCount >= 0)) this.layerCount = -1;
+    if (this.glass !== this.layerGlass) this.layerCount = -1;
+    this.layerGlass = this.glass;
     const done = this.bornBy((t - growTime(look)) / sc.duration);
     const born = this.bornBy(t / sc.duration);
     if (done < this.layerCount) this.layerCount = -1;
@@ -174,6 +188,22 @@ export class Compositor {
     }
     this.fill(look, v, t, false);
     gfx.pass({ target: 'screen', clear: true, backdrop: false, blit: true, first: this.layerCount, count: born - this.layerCount, scissor }, u);
+  }
+
+  /**
+   * Strokes on their way from one picture to the next. `v` is where the next one sits and `map`
+   * takes the last one's places into it. A framed photo opens its edges while strokes are out.
+   */
+  drawFlight(look: Settings, v: View, map: { k: number; x: number; y: number }, p: number, count: number, near: { view: View; aspect: number; cut: boolean }, open: number) {
+    if (!this.scene) return;
+    this.layerCount = -1;
+    const b = near.cut ? ([0, 0, this.width, this.height] as Box) : this.box(near.view, near.aspect);
+    const x0 = Math.round(b[0] * (1 - open));
+    const y0 = Math.round(b[1] * (1 - open));
+    const x1 = Math.round(b[0] + b[2] + (this.width - b[0] - b[2]) * open);
+    const y1 = Math.round(b[1] + b[3] + (this.height - b[1] - b[3]) * open);
+    this.fill(look, v, 1e6, false, p, map);
+    this.gfx.pass({ target: 'screen', clear: true, backdrop: true, blit: false, first: 0, count, scissor: [x0, y0, x1 - x0, y1 - y0] }, this.u);
   }
 
   /** One full-quality picture straight to the canvas, for stills. */

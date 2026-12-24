@@ -1,7 +1,8 @@
-import { Brush, Crop, Eraser, FlipHorizontal2, ImageIcon, ImagePlus, Redo2, RotateCw, Share, Shuffle, SlidersHorizontal, Undo2, WandSparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Brush, Crop, Eraser, FlipHorizontal2, ImageIcon, ImagePlus, Plus, Redo2, RotateCw, Share, Shuffle, SlidersHorizontal, Trash2, Undo2, WandSparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { BrushId, LayoutId, MoveId, OrderId } from '../engine/types';
-import { isTouch, studio } from '../engine/studio';
+import { PACES, type PaceId } from '../engine/film';
+import { isTouch, MAX_SHOTS, studio } from '../engine/studio';
 import { FONTS, FORMATS, FRAME0, isLight, LETTERS, LOOKS, MOODS, type FontId, type FormatId, type Look } from '../state/settings';
 import { isGift, useStore } from '../state/store';
 import { Choices, Slider, Swatch, Toggle } from './Controls';
@@ -49,12 +50,14 @@ function Looks({ onPick }: { onPick: () => void }) {
   const words = useStore((s) => s.settings.mode === 'words');
   const text = useStore((s) => s.settings.text);
   const live = useStore((s) => s.live);
+  const film = useStore((s) => s.film);
   const [tab, setTab] = useState(words);
   const { edit } = useStore.getState();
   // Undo can bring back a look from the other tab.
   useEffect(() => setTab(words), [words]);
   return (
     <>
+      {film && !live && <Shots onPick={onPick} />}
       <div className="bar">
         <div className="tabs" role="group" aria-label="Kind of look">
           <button type="button" aria-pressed={!tab} onClick={() => setTab(false)}>Painted</button>
@@ -77,33 +80,68 @@ function Looks({ onPick }: { onPick: () => void }) {
   );
 }
 
+/** The photos of a film, in order. The chosen one is what Crop and the cut-out brush change. */
+function Shots({ onPick }: { onPick: () => void }) {
+  const shots = useStore((s) => s.shots);
+  const at = useStore((s) => s.shot);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    row.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+  }, [at, shots.length]);
+  return (
+    <>
+      <header className="panel-head">
+        <h2>Photo film</h2>
+        {shots.length > 1 && (
+          <>
+            <button type="button" className="icon" aria-label="Move photo earlier" title="Move earlier" disabled={at === 0} onClick={() => studio.moveShot(-1)}><ArrowLeft /></button>
+            <button type="button" className="icon" aria-label="Move photo later" title="Move later" disabled={at === shots.length - 1} onClick={() => studio.moveShot(1)}><ArrowRight /></button>
+            <button type="button" className="icon" aria-label="Remove photo" title="Remove" onClick={() => studio.removeShot()}><Trash2 /></button>
+          </>
+        )}
+        <button type="button" className="secondary" onClick={() => studio.leaveFilm()}>Leave</button>
+      </header>
+      <div className="shots" ref={row}>
+        {shots.map((s, i) => (
+          <button key={s.id} type="button" className="shot" aria-label={`Photo ${i + 1}`} aria-pressed={i === at} style={{ backgroundImage: `url(${s.url})` }} onClick={() => studio.selectShot(i)} />
+        ))}
+        {shots.length < MAX_SHOTS && <button type="button" className="shot add" aria-label="Add photos" title="Add photos" onClick={onPick}><Plus /></button>}
+        {shots.length < 2 && <p className="hint">Add two or more photos. Each one breaks apart and forms the next.</p>}
+      </div>
+    </>
+  );
+}
+
 /** One tap between the whole photo and just the person, with the brush right beside it. */
 function Background() {
   const person = useStore((s) => s.person);
   const cut = useStore((s) => s.settings.cut);
   const { edit, ui } = useStore.getState();
-  const shown = !cut || !person;
+  // In a film the switch covers every photo, also when this one has no cut-out.
+  const film = useStore((s) => s.film);
+  const shown = !cut || (!person && !film);
   const fix = () => ui({ panel: 'mask', rub: false });
   return (
     <div className="bg">
       {!shown && <button type="button" className="icon" aria-label="Fix the cut-out" title="Fix the cut-out" onClick={fix}><Brush /></button>}
       <button
         type="button" className="chip" aria-pressed={shown} title={shown ? 'Hide the background' : 'Show the background'}
-        onClick={() => (person ? edit({ cut: !cut }) : fix())}
+        onClick={() => (person || film ? edit({ cut: !cut }) : fix())}
       ><ImageIcon /> Background</button>
     </div>
   );
 }
 
 function Foot({ onPick }: { onPick: () => void }) {
-  const isSample = useStore((s) => s.isSample);
+  const isSample = useStore((s) => (s.film ? s.shots.length < 2 : s.isSample));
+  const film = useStore((s) => s.film);
   const { ui } = useStore.getState();
   return (
     <div className="foot">
       <button type="button" className="quiet" onClick={() => ui({ panel: 'adjust' })}><SlidersHorizontal /> Adjust</button>
       <button type="button" className="quiet" onClick={() => ui({ panel: 'crop' })}><Crop /> Crop</button>
       {isSample ? (
-        <button type="button" className="primary" onClick={onPick}><ImagePlus /> Use your photo</button>
+        <button type="button" className="primary" onClick={onPick}><ImagePlus /> {film ? 'Add photos' : 'Use your photo'}</button>
       ) : (
         <button type="button" className="primary" onClick={() => ui({ saving: true })}><Share /> Save</button>
       )}
@@ -232,7 +270,9 @@ const PAPER = '#f5f1e8';
 
 function Adjust() {
   const s = useStore((st) => st.settings);
-  const { edit } = useStore.getState();
+  const film = useStore((st) => st.film);
+  const pace = useStore((st) => st.pace);
+  const { edit, ui } = useStore.getState();
   const words = s.mode === 'words';
   const mood = MOODS.find((m) => (m.colours ? s.ink === 'map' && m.colours[1] === s.c2 : s.ink === 'photo'));
   const max = words ? (s.layout === 'flow' ? 60000 : isTouch ? 400000 : 1500000) : isTouch ? 40000 : 90000;
@@ -268,7 +308,8 @@ function Adjust() {
             </label>
           </div>
         </fieldset>
-        <Slider label="Film length" min={3} max={20} value={s.seconds} show={`${s.seconds.toFixed(0)} seconds`} onChange={(seconds) => edit({ seconds })} />
+        {film && <Choices label="Pace" value={pace} options={(Object.keys(PACES) as PaceId[]).map((id) => ({ id, label: PACES[id].label }))} onChange={(id) => ui({ pace: id })} />}
+        <Slider label={film ? 'Opening' : 'Film length'} min={3} max={20} value={s.seconds} show={`${s.seconds.toFixed(0)} seconds`} onChange={(seconds) => edit({ seconds })} />
         <Toggle label="Start close up, then pull back" on={s.close > 1.01} onChange={(on) => edit({ close: on ? (words ? 7 : 1.9) : 1 })} />
 
         <details>

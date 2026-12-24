@@ -1,7 +1,7 @@
 /** The gift page: picture, name and date on a sheet of paper. Sizes are fractions of the page width. */
 export const A4 = Math.SQRT2;
 
-export interface PosterLayout {
+interface PosterLayout {
   art: { x: number; y: number; s: number };
   title: { y: number; size: number };
   line: { y: number; size: number };

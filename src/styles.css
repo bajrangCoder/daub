@@ -140,6 +140,13 @@ details[open] summary::after { transform: rotate(-135deg); }
 details > .controls { padding-top: 10px; }
 .hint { color: var(--fg-2); }
 
+/* photo film */
+.shots { display: flex; align-items: center; gap: 10px; overflow-x: auto; padding: 5px 18px 8px; scrollbar-width: none; flex: none; }
+.shot { flex: none; width: 56px; height: 56px; border-radius: 14px; background: var(--raise) center / cover; box-shadow: inset 0 0 0 1px var(--line); }
+.shot[aria-pressed=true] { outline: 2px solid var(--fg); outline-offset: 2px; }
+.shot.add { display: grid; place-items: center; }
+.shots .hint { min-width: 190px; font-size: 14px; line-height: 1.35; }
+
 /* gift */
 .field { display: grid; gap: 7px; min-width: 0; }
 .field span { display: flex; justify-content: space-between; }
@@ -193,6 +200,12 @@ progress { width: 180px; height: 6px; accent-color: var(--fg); }
 .sheet .say { margin: 0; }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sheet-actions .primary { flex: 1; }
+.hint.small { font-size: 14px; line-height: 1.4; }
+.about h2 { font-size: 20px; font-weight: 650; }
+.about p { line-height: 1.5; }
+.about .made { padding-top: 14px; border-top: 1px solid var(--raise-2); font-weight: 600; }
+.about .made span { color: #e2334b; }
+.about a { text-underline-offset: 3px; }
 
 .drop { position: fixed; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 82%, transparent); font: 400 56px 'Caveat Brush', cursive; pointer-events: none; z-index: 5; }
 .notice { position: fixed; left: 50%; top: 58px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 18px; border-radius: 25px; background: var(--fg); color: var(--bg); font-weight: 600; z-index: 6; width: max-content; max-width: calc(100vw - 24px); }
@@ -205,6 +218,8 @@ progress { width: 180px; height: 6px; accent-color: var(--fg); }
   .looks { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(3, 1fr); align-content: start; gap: 16px 12px; padding: 6px; scrollbar-width: thin; }
   .look { width: auto; }
   .bar { padding: 0 6px 8px 0; }
+  .shots { flex-wrap: wrap; padding: 6px 6px 14px; }
+  .panel-head { padding-left: 6px; }
   .controls.gift .looks { margin: 0 -6px; flex: none; grid-template-columns: repeat(5, 1fr); gap: 8px; }
   .controls.gift .look { width: auto; }
   .controls.gift .look span { aspect-ratio: 4 / 5; }
@@ -216,3 +231,11 @@ progress { width: 180px; height: 6px; accent-color: var(--fg); }
 @media (min-width: 820px) { .stage[data-open] canvas { mask-image: linear-gradient(to left, transparent, #000 60px), linear-gradient(transparent, #000 40px); mask-composite: intersect; } }
 @media (min-width: 820px) { .top { padding: 14px 22px 0 28px; } .top h1 { font-size: 44px; } .top .icon svg { width: 22px; height: 22px; } .transport { bottom: 14px; } .bubble { bottom: 76px; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+.about a { color: inherit; }
+@media (max-width: 819px) {
+  .top .working { padding: 0 4px; min-width: 0; }
+  .top .quiet { padding: 0 9px; gap: 6px; }
+  .transport .thin:last-child { margin-right: 18px; }
+}
+@media (max-width: 374px) { .quiet svg, .bg .chip svg { display: none; } .primary, .secondary { padding: 0 15px; } }

@@ -1,4 +1,5 @@
 import { cutoutInto } from './cutout';
+import { Film, type Reel } from './film';
 import { balance, clampFrame, cropInto, cropSize, guessFocus } from './photo';
 import { GenClient } from './client';
 import { Compositor, growTime, type Poke, type Scene, type View } from './compositor';
@@ -34,18 +35,47 @@ interface Rub {
 
 interface Spring { x: number; y: number; r: number; s: number; v: number; held: boolean }
 
+/** One photo, with its own cut-out and crop. Ordinary pictures have one; a film has several. */
+interface Shot {
+  id: number;
+  source: HTMLCanvasElement;
+  /** Person mask for the whole photo, and what the automatic cut-out found. */
+  maskSource: HTMLCanvasElement | null;
+  maskAuto: HTMLCanvasElement | null;
+  frame: Frame;
+  focus: [number, number];
+  crop: HTMLCanvasElement;
+  cropMask: HTMLCanvasElement;
+  url: string;
+  sample: boolean;
+  /** The painted picture, and the settings it was painted with. */
+  scene: Scene | null;
+  key: string;
+}
+
+export const MAX_SHOTS = 8;
+/** Films keep every photo's strokes in memory, so very long texts are trimmed. */
+const FILM_WORDS = isTouch ? 40000 : 80000;
+let shotId = 1;
+
 /** Owns the picture on screen: generation, playback, view, and every gesture on the canvas. */
 export class Studio {
   private comp: Compositor | null = null;
   private client = new GenClient();
   private canvas: HTMLCanvasElement | null = null;
-  private source: HTMLCanvasElement | null = null;
-  readonly crop = document.createElement('canvas');
-  /** Person mask for the whole photo, and the part inside the crop. */
-  private maskSource: HTMLCanvasElement | null = null;
-  readonly cropMask = document.createElement('canvas');
-  /** What the automatic cut-out found, to go back to. */
-  private maskAuto: HTMLCanvasElement | null = null;
+  private shots: Shot[] = [];
+  private at = 0;
+  /** The painted film, once every photo is ready. */
+  film: Film | null = null;
+  private onFilm = false;
+  private switching = false;
+  /** The next photo added starts a new set. */
+  private fresh = false;
+  /** The camera draws here, so it never touches a photo. */
+  private camCrop = document.createElement('canvas');
+  private camMask = document.createElement('canvas');
+  /** The crop the worker is holding. */
+  private sent: HTMLCanvasElement | null = null;
   private brush: MaskBrush | null = null;
   private maskMoved = false;
   private pinched = false;
@@ -96,7 +126,13 @@ export class Studio {
 
   constructor() {
     this.unsub = useStore.subscribe((s, p) => {
+      if (this.switching) return;
       if (s.frame !== p.frame && !this.framing) this.applyFrame(false);
+      if (s.pace !== p.pace && this.film) {
+        this.film.retime(s.settings, s.pace);
+        this.play();
+      }
+      if (s.panel !== p.panel) this.request();
       if (s.settings !== p.settings) this.onSettings(s.settings, s.lookId !== p.lookId);
       if (s.panel !== p.panel) {
         if (s.panel === 'mask') this.startMask();
@@ -108,6 +144,29 @@ export class Studio {
         else if (this.rub) this.fillRub();
       }
     });
+  }
+
+  private get shot(): Shot | undefined {
+    return this.shots[this.at];
+  }
+  private get source() {
+    return this.shot?.source ?? null;
+  }
+  private get maskSource() {
+    return this.shot?.maskSource ?? null;
+  }
+  private set maskSource(c: HTMLCanvasElement | null) {
+    if (this.shot) this.shot.maskSource = c;
+  }
+  private get maskAuto() {
+    return this.shot?.maskAuto ?? null;
+  }
+  /** The framed photo being worked on, and its cut-out. */
+  get crop() {
+    return this.video || !this.shot ? this.camCrop : this.shot.crop;
+  }
+  get cropMask() {
+    return this.video || !this.shot ? this.camMask : this.shot.cropMask;
   }
 
   // ---- setup -------------------------------------------------------------
@@ -127,6 +186,7 @@ export class Studio {
     this.layout();
     if (this.crop.width > 1 && this.source) gfx.setPhoto(this.crop, this.mask);
     if (this.scene) this.comp.setScene(this.scene);
+    this.film?.reset();
     this.request();
   }
 
@@ -162,19 +222,199 @@ export class Studio {
 
   /** Cuts the person out first, then paints. `ready` is a finished mask, for the sample. */
   async setPhoto(src: HTMLCanvasElement, sample = false, ready: HTMLCanvasElement | null = null) {
+    if (useStore.getState().film && !sample) {
+      await this.addShot(src);
+      return this.filmChanged(true);
+    }
     const run = ++this.photoRun;
-    const { ui, frame } = useStore.getState();
-    ui({ working: 'Looking at your photo…' });
-    const mask = ready ?? (await this.findPerson(src).catch((e) => (console.warn('No cut-out', e), null)));
-    if (run !== this.photoRun) return;
-    if (this.source !== src) balance(src, mask);
-    this.source = src;
+    const shot = await this.makeShot(src, sample, ready, 'Looking at your photo…', () => run === this.photoRun);
+    if (!shot) return;
     this.brush = null;
-    this.maskSource = this.maskAuto = mask;
-    useStore.setState({
-      frame: { ...frame, zoom: 1, x: 0.5, y: 0.5, turns: 0, flip: false }, isSample: sample, person: !!mask, rub: false, panel: 'looks',
-    });
+    this.shots = [shot];
+    this.show(0);
     this.applyFrame(true);
+  }
+
+  private async makeShot(src: HTMLCanvasElement, sample: boolean, ready: HTMLCanvasElement | null, says: string, wanted: () => boolean): Promise<Shot | null> {
+    const { ui, frame } = useStore.getState();
+    ui({ working: says });
+    const mask = ready ?? (await this.findPerson(src).catch((e) => (console.warn('No cut-out', e), null)));
+    if (!wanted()) return null;
+    balance(src, mask);
+    const shot: Shot = {
+      id: shotId++, source: src, maskSource: mask, maskAuto: mask, sample,
+      frame: { ...frame, zoom: 1, x: 0.5, y: 0.5, turns: 0, flip: false },
+      focus: [0.5, 0.42], crop: document.createElement('canvas'), cropMask: document.createElement('canvas'), url: '', scene: null, key: '',
+    };
+    this.frameShot(shot);
+    return shot;
+  }
+
+  /** Cuts a photo to its frame. The painting has to be made again after this. */
+  private frameShot(shot: Shot) {
+    cropInto(shot.crop, shot.source, shot.frame);
+    if (shot.maskSource) cropInto(shot.cropMask, shot.maskSource, shot.frame, [shot.crop.width, shot.crop.height]);
+    shot.focus = guessFocus(shot.crop, shot.maskSource ? shot.cropMask : null);
+    shot.scene = null;
+    const c = document.createElement('canvas');
+    c.width = c.height = 112;
+    const { width: w, height: h } = shot.crop;
+    const side = Math.min(w, h) * 0.8;
+    const at = (f: number, size: number) => Math.min(size - side, Math.max(0, f * size - side / 2));
+    c.getContext('2d')!.drawImage(shot.crop, at(shot.focus[0], w), at(shot.focus[1], h), side, side, 0, 0, 112, 112);
+    shot.url = c.toDataURL('image/jpeg', 0.8);
+  }
+
+  /** Makes photo `i` the one that Crop, the cut-out brush and Save work on. */
+  private show(i: number) {
+    const before = this.shot;
+    this.at = Math.max(0, Math.min(this.shots.length - 1, i));
+    const shot = this.shot;
+    if (!shot) return;
+    const { settings, panel, past, future } = useStore.getState();
+    const own = before === shot ? {} : { past: past.map((p) => ({ ...p, frame: shot.frame })), future: future.map((p) => ({ ...p, frame: shot.frame })) };
+    const next = { ...settings, focus: shot.focus };
+    this.switching = true;
+    this.genSeen = genKey(next);
+    useStore.setState({
+      settings: next, frame: shot.frame, person: !!shot.maskSource, isSample: shot.sample, rub: false, panel: panel === 'crop' ? panel : 'looks',
+      shot: this.at, shots: this.shots.map(({ id, url }) => ({ id, url })), ...own,
+    });
+    this.switching = false;
+    if (shot.scene) this.scene = shot.scene;
+  }
+
+  // ---- several photos ------------------------------------------------------
+
+  /** `fresh` starts with no photos; otherwise the film begins with the one on screen. */
+  startFilm(fresh = false) {
+    const s = useStore.getState();
+    this.photoRun++;
+    this.fresh = fresh;
+    if (isGift(s)) s.pickLook(s.before);
+    s.ui({ film: true, panel: 'looks', rub: false });
+    if (!fresh) this.filmChanged(true);
+  }
+
+  leaveFilm() {
+    useStore.getState().ui({ film: false, panel: 'looks' });
+    this.film = null;
+    this.onFilm = false;
+    this.show(this.at);
+    if (this.shot) this.applyFrame(true);
+  }
+
+  /** Adds a photo at the end. Call `filmChanged` when all are in. */
+  async addShot(src: HTMLCanvasElement, says = 'Looking at your photo…') {
+    const { ui } = useStore.getState();
+    if (this.shots.length >= MAX_SHOTS && !this.fresh) return ui({ notice: `A film can hold ${MAX_SHOTS} photos.` });
+    const shot = await this.makeShot(shrink(src, 1800), false, null, says, () => useStore.getState().film);
+    if (!shot) return;
+    // The sample only keeps the screen from being empty.
+    if (this.fresh || (this.shots.length === 1 && this.shots[0].sample)) {
+      this.shots = [];
+      this.at = 0;
+      this.film = null;
+      this.fresh = false;
+    }
+    this.shots.push(shot);
+    ui({ shots: this.shots.map(({ id, url }) => ({ id, url })) });
+  }
+
+  filmChanged(play: boolean) {
+    if (!this.shots.length) return;
+    this.show(this.at);
+    this.cropListeners.forEach((f) => f());
+    if (this.shots.length < 2) {
+      this.film = null;
+      return this.applyFrame(play);
+    }
+    void this.regenerate(play);
+  }
+
+  selectShot(i: number) {
+    this.pause();
+    this.show(i);
+    if (this.film) this.time = this.film.spot(this.at);
+    if (!this.showsFilm) this.putBack();
+    this.layout();
+  }
+
+  moveShot(by: number) {
+    const to = this.at + by;
+    if (to < 0 || to >= this.shots.length) return;
+    const [shot] = this.shots.splice(this.at, 1);
+    this.shots.splice(to, 0, shot);
+    this.at = to;
+    this.pause();
+    this.filmChanged(false);
+  }
+
+  removeShot() {
+    if (this.shots.length < 2) return;
+    this.shots.splice(this.at, 1);
+    this.at = Math.min(this.at, this.shots.length - 1);
+    this.pause();
+    this.filmChanged(false);
+  }
+
+  /** The whole film is on screen, not one of its photos. */
+  private get showsFilm() {
+    const s = useStore.getState();
+    return !!this.film && s.film && !s.live && !this.brush && s.panel !== 'crop' && s.panel !== 'mask';
+  }
+
+  /** Back to the single picture after the film was drawn on the same canvas. */
+  private putBack() {
+    if (!this.comp || !this.shot || this.video) return;
+    this.comp.gfx.setPhoto(this.crop, this.mask);
+    if (this.scene) this.comp.setScene(this.scene);
+  }
+
+  /** Paints every photo that changed, then joins them. */
+  private async makeFilm(play: boolean) {
+    const s = useStore.getState().settings;
+    const { atlas, tiles } = await this.atlasFor(s);
+    const words = Math.min(s.words, FILM_WORDS);
+    const all = [...this.shots];
+    const t0 = performance.now();
+    for (const [i, shot] of all.entries()) {
+      const key = genKey({ ...s, focus: shot.focus, words });
+      if (shot.scene && shot.key === key) continue;
+      if (performance.now() - t0 > 350) useStore.getState().ui({ working: `Painting photo ${i + 1} of ${all.length}…` });
+      const aspect = shot.crop.width / shot.crop.height;
+      this.sendPhoto(shot);
+      const r = await this.client.generate({
+        mode: s.mode, aspect, seed: s.seed, order: s.order, focus: shot.focus, live: false, cut: s.cut,
+        brush: s.brush, strokes: s.strokes, size: s.size, loose: s.loose, words, layout: s.layout, tiles,
+      });
+      // A newer look was picked: that run takes over.
+      if (this.genAgain?.play || !useStore.getState().film) return;
+      shot.scene = { data: r.data, count: r.count, aspect, duration: s.seconds, atlas, live: false };
+      shot.key = key;
+      if (i === this.at) useStore.getState().ui({ count: r.count, phrases: r.phrases });
+    }
+    const now = useStore.getState();
+    // Photos came or went meanwhile; the next run has them.
+    if (now.live || !now.film || now.settings.mode !== s.mode || all.some((shot, i) => shot !== this.shots[i] || !shot.scene)) return;
+    if (play && this.onFilm) this.fadeOut();
+    this.sceneMode = s.mode;
+    this.tiles = tiles;
+    this.scene = this.shot!.scene;
+    const reels = all.map((shot): Reel => ({ scene: shot.scene!, photo: shot.crop, mask: shot.maskSource ? shot.cropMask : null, focus: shot.focus }));
+    this.film = new Film(reels, now.settings, now.pace);
+    if (!this.showsFilm) this.putBack();
+    this.layout();
+    if (play) this.play();
+    else if (!this.playing) this.time = this.showsFilm ? this.film.spot(this.at) : this.end;
+    this.request();
+  }
+
+  private sendPhoto(shot: Shot) {
+    const { width, height } = shot.crop;
+    const read = (c: HTMLCanvasElement) => c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, width, height);
+    this.sent = shot.crop;
+    void this.client.photo(read(shot.crop), shot.maskSource && read(shot.cropMask)).catch(() => {});
   }
 
   private async findPerson(src: HTMLCanvasElement): Promise<HTMLCanvasElement | null> {
@@ -203,15 +443,23 @@ export class Studio {
   }
 
   private applyFrame(play: boolean) {
-    if (!this.source) return;
-    cropInto(this.crop, this.source, useStore.getState().frame);
-    this.cropTheMask(useStore.getState().frame);
+    const { shot } = this;
+    if (!shot) return;
+    const { frame, film } = useStore.getState();
+    shot.frame = frame;
+    this.frameShot(shot);
+    // One film, one shape.
+    if (film)
+      for (const other of this.shots)
+        if (other.frame.format !== frame.format) {
+          other.frame = { ...other.frame, format: frame.format };
+          this.frameShot(other);
+        }
     this.comp?.gfx.setPhoto(this.crop, this.mask);
-    const { width, height } = this.crop;
-    const read = (c: HTMLCanvasElement) => c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, width, height);
-    void this.client.photo(read(this.crop), this.mask && read(this.mask)).catch(() => {});
-    const focus = guessFocus(this.crop, this.mask);
-    const settings = { ...useStore.getState().settings, focus };
+    this.film?.reset();
+    this.sendPhoto(shot);
+    useStore.setState({ shots: this.shots.map(({ id, url }) => ({ id, url })) });
+    const settings = { ...useStore.getState().settings, focus: shot.focus };
     // Mark it as handled, or the settings listener would paint the same picture a second time.
     this.genSeen = genKey(settings);
     useStore.setState({ settings });
@@ -228,6 +476,7 @@ export class Studio {
   private onSettings(s: Settings, fresh: boolean) {
     this.comp?.invalidate();
     if (this.scene && !this.rub) this.scene.duration = s.seconds;
+    this.film?.retime(s, useStore.getState().pace);
     if (genKey(s) !== this.genSeen) void this.regenerate(fresh);
     else {
       if (fresh) this.play();
@@ -263,8 +512,10 @@ export class Studio {
     // Quick jobs stay silent; only slow ones say so.
     const slow = setTimeout(() => useStore.getState().ui({ working: 'Mixing colours…' }), 350);
     try {
+      if (useStore.getState().film && this.shots.length > 1 && !live) return await this.makeFilm(play);
       const s = useStore.getState().settings;
       const { atlas, tiles } = await this.atlasFor(s);
+      if (!live && this.shot && this.sent !== this.crop) this.sendPhoto(this.shot);
       const aspect = this.crop.width / this.crop.height;
       const params: GenParams = {
         mode: s.mode, aspect, seed: s.seed, order: s.order, focus: s.focus, live, cut: s.cut,
@@ -281,6 +532,7 @@ export class Studio {
         this.tiles = tiles;
         this.scene = { data: r.data, count: r.count, aspect, duration: s.seconds, atlas, live };
         this.comp?.setScene(this.scene);
+        this.film?.reset();
         this.layout();
         now.ui({ count: r.count, phrases: r.phrases });
         if (now.rub && !live) this.startRub();
@@ -309,7 +561,8 @@ export class Studio {
     g.width = c.width;
     g.height = c.height;
     // Draw and copy in one go: a WebGPU canvas is only readable right after drawing.
-    comp.draw(this.drawn, this.view, this.time);
+    if (this.onFilm && this.film) this.film.draw(comp, this.drawn, (i) => this.viewFor(i), this.time);
+    else comp.draw(this.drawn, this.view, this.time);
     g.getContext('2d')!.drawImage(c, 0, 0);
     g.getAnimations().forEach((a) => a.cancel());
     g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 900, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' });
@@ -318,6 +571,7 @@ export class Studio {
   // ---- playback ----------------------------------------------------------
 
   private get end() {
+    if (this.showsFilm) return this.film!.total;
     return (this.scene?.duration ?? 1) + growTime(useStore.getState().settings);
   }
   get progress() {
@@ -406,6 +660,21 @@ export class Studio {
     const moving = this.gesturing || !!this.glide;
     // Huge pictures stretch the last frame while fingers move, and refresh several times a second.
     const reuse = moving && heavy && now - this.lastDraw < 120;
+    const film = this.showsFilm ? this.film : null;
+    if (this.onFilm !== !!film) {
+      // Moving between the film and one of its photos.
+      this.onFilm = !!film;
+      if (film) {
+        film.reset();
+        if (!this.playing) this.time = film.spot(this.at);
+      } else {
+        this.pause();
+        this.putBack();
+        this.time = this.end;
+      }
+    }
+    // Loose strokes fade towards the panel; a framed photo keeps its edge.
+    if (this.canvas) this.canvas.style.maskImage = film?.framed(this.time, s.cut) ? 'none' : '';
     if (this.scene) {
       this.comp.masking = !!this.brush;
       if (this.brush && this.maskMoved) {
@@ -415,7 +684,8 @@ export class Studio {
       }
       // Until the new look is ready, the old picture keeps its old look: words can't be drawn as petals.
       const look = this.sceneMode === s.mode ? s : this.drawn;
-      if (this.comparing || this.framing || this.brush) this.comp.drawPhoto(s, this.view);
+      if (this.comparing || this.framing || this.brush) this.comp.drawPhoto(s, film ? this.viewFor(film.shotAt(this.time)) : this.view);
+      else if (film) film.draw(this.comp, look, (i) => this.viewFor(i), this.time);
       else this.comp.draw(look, this.view, this.time, reuse);
       this.drawn = look;
     }
@@ -446,12 +716,8 @@ export class Studio {
     const i = this.inset;
     const w = r.width - i.left - i.right;
     const h = r.height - i.top - i.bottom;
-    const s = Math.max(10, Math.min(h, w / A)) * this.dpr;
-    let fit = {
-      s,
-      ox: Math.round((i.left + w / 2) * this.dpr - (s * A) / 2),
-      oy: Math.round((i.top + h / 2) * this.dpr - s / 2),
-    };
+    let fit = this.fitFor(A, r);
+    const s = fit.s;
     const page = this.pageLayout();
     if (page) {
       // A gift is shown as the whole sheet, so the picture takes its place on the page.
@@ -473,6 +739,27 @@ export class Studio {
     this.fit = fit;
     this.viewChanged();
     this.request();
+  }
+
+  /** Centred and as large as the space allows. */
+  private fitFor(A: number, r: { width: number; height: number }): View {
+    const i = this.inset;
+    const w = r.width - i.left - i.right;
+    const h = r.height - i.top - i.bottom;
+    const s = Math.max(10, Math.min(h, w / A)) * this.dpr;
+    return {
+      s,
+      ox: Math.round((i.left + w / 2) * this.dpr - (s * A) / 2),
+      oy: Math.round((i.top + h / 2) * this.dpr - s / 2),
+    };
+  }
+
+  /** Photo `i` of the film, moved and zoomed the way the screen is now. */
+  private viewFor(i: number): View {
+    const { fit, view, comp } = this;
+    const f = this.fitFor(this.film!.reels[i].scene.aspect, { width: comp!.width / this.dpr, height: comp!.height / this.dpr });
+    const k = view.s / fit.s;
+    return { s: f.s * k, ox: view.ox + (f.ox - fit.ox) * k, oy: view.oy + (f.oy - fit.oy) * k };
   }
 
   /** The gift page around the art, or null for ordinary looks. */
@@ -757,7 +1044,8 @@ export class Studio {
       c.getContext('2d', { willReadFrequently: true })!.drawImage(this.maskAuto, 0, 0);
       this.maskSource = c;
     }
-    this.brush = new MaskBrush(this.maskSource, this.source);
+    this.cropTheMask(useStore.getState().frame);
+    this.brush = new MaskBrush(this.maskSource!, this.source);
     this.maskChanged();
   }
 
@@ -993,6 +1281,7 @@ export class Studio {
     this.video = null;
     useStore.getState().ui({ live: false });
     if (this.source) this.applyFrame(false);
+    this.film?.reset();
   }
 
   /** The camera frame as a full-size photo. */
@@ -1054,6 +1343,19 @@ export class Studio {
       await new Promise(requestAnimationFrame);
     }
   }
+}
+
+/** A smaller copy, or the same canvas when it is small enough. */
+function shrink(src: HTMLCanvasElement, max: number) {
+  const k = max / Math.max(src.width, src.height);
+  if (k >= 1) return src;
+  const c = document.createElement('canvas');
+  c.width = Math.round(src.width * k);
+  c.height = Math.round(src.height * k);
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c;
 }
 
 export const studio = new Studio();

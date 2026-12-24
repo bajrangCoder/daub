@@ -2,6 +2,12 @@
   "name": "daub",
   "private": true,
   "version": "0.1.0",
+  "description": "Turn a photo into a painting that paints itself, or into a portrait made of words",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bajrangCoder/daub.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

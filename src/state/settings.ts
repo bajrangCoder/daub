@@ -94,7 +94,6 @@ export const LETTERS: { id: string; name: string; title: string; text: string }[
   { id: 'friend', name: 'Friend', title: 'For my friend', text: 'You have seen me at my worst and still picked up the phone. We have shared bad coffee, long walks and secrets that will stay secrets. You tell me the truth, and you do it kindly. I do not know who I would be without you, and I am glad I will never have to find out. Thank you for being my person.' },
 ];
 
-
 /** Gift letters: typed in reading order, in letters big enough to read on paper. */
 const gift = (id: string, name: string, s: Partial<Settings>): Look => ({
   ...look(id, name, {

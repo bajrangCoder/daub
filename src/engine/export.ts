@@ -3,6 +3,7 @@ import { useStore } from '../state/store';
 import { Compositor, growTime, type View } from './compositor';
 import { createGfx, type Backend } from './gfx';
 import { A4, pdfOf, posterLayout, withDpi } from './poster';
+import type { Film } from './film';
 import { isTouch, studio } from './studio';
 import { FONTS, isLight, lookById } from '../state/settings';
 
@@ -68,6 +69,59 @@ export async function renderStill(long: number, o: { circle: boolean; clear: boo
   }
 }
 
+/** Lock screens are tall. Phones get their own screen's shape, everyone else a common one. */
+export function wallpaperSize() {
+  if (!isTouch) return { w: 1440, h: 3120 };
+  const d = window.devicePixelRatio || 1;
+  const [a, b] = [screen.width * d, screen.height * d].sort((x, y) => x - y);
+  const k = Math.min(2, Math.max(1, 1080 / a));
+  return { w: Math.round(a * k), h: Math.round(b * k) };
+}
+
+/** A phone wallpaper: the top stays calm for the clock, and the face sits below it. */
+export async function renderWallpaper(): Promise<Blob> {
+  const { settings, person } = useStore.getState();
+  const look = { ...settings, clear: false };
+  const { w, h } = wallpaperSize();
+  const { canvas, comp, scene } = await stage(w, h);
+  try {
+    const A = scene.aspect;
+    const clock = h * 0.31;
+    const box = look.cut && person ? subjectBox(studio.cropMask) : null;
+    const page = document.createElement('canvas');
+    page.width = w;
+    page.height = h;
+    const ctx = page.getContext('2d', { alpha: false })!;
+    ctx.fillStyle = look.bg;
+    ctx.fillRect(0, 0, w, h);
+    let view: View;
+    if (box) {
+      const s = Math.min((h - clock) / (box.y1 - box.y0), (w * 1.12) / ((box.x1 - box.x0) * A));
+      const cut = box.y1 > 0.97; // a bust runs off the bottom edge, a whole figure stands above it
+      view = { s, ox: w / 2 - ((box.x0 + box.x1) / 2) * A * s, oy: cut ? h - s * box.y1 + 2 : clock + (h - clock - (box.y0 + box.y1) * s) / 2 };
+    } else {
+      const s = Math.max(h - clock * 0.8, w / A);
+      const x = w / 2 - look.focus[0] * A * s;
+      view = { s, ox: Math.min(0, Math.max(w - A * s, x)), oy: h - s };
+    }
+    comp.drawFinal(look, view);
+    ctx.drawImage(canvas, 0, 0);
+    if (!box && view.oy > 0) {
+      // A whole photo has a hard top edge, so it melts into the paper.
+      const fade = ctx.createLinearGradient(0, view.oy - 1, 0, view.oy + h * 0.16);
+      fade.addColorStop(0, look.bg);
+      fade.addColorStop(1, `${look.bg}00`);
+      ctx.fillStyle = fade;
+      ctx.fillRect(0, view.oy - 1, w, h * 0.16 + 1);
+    }
+    const blob = await new Promise<Blob | null>((ok) => page.toBlob(ok, 'image/jpeg', 0.95));
+    if (!blob) throw new Error('The wallpaper could not be made on this device.');
+    return blob;
+  } finally {
+    comp.destroy();
+  }
+}
+
 export const PAPERS = {
   a4: { label: 'A4', mm: [210, 297] },
   a3: { label: 'A3', mm: [297, 420] },
@@ -124,7 +178,7 @@ export async function renderPrint(paper: PaperId, type: 'pdf' | 'jpg'): Promise<
 /** Colour of the name and date: the ink itself on paper, the lightest tone on dark. */
 export const cardInk = (s: Settings) => (isLight(s.bg) ? (s.ink === 'photo' ? '#2a1c18' : s.c1) : s.ink === 'map' ? s.c3 : '#f6f1ea');
 
-export interface VideoOptions {
+interface VideoOptions {
   shape: 'reel' | 'art';
   caption: string;
   onProgress: (p: number) => void;
@@ -156,31 +210,37 @@ const even = (n: number) => Math.round(n / 2) * 2;
 /** The painting process as a film: rendered frame by frame, so it never stutters. */
 export async function renderVideo(o: VideoOptions): Promise<Blob> {
   const look = { ...useStore.getState().settings, clear: false };
-  const A = studio.scene?.aspect ?? 1;
+  const film: Film | null = useStore.getState().film && studio.film ? studio.film.copy(look, useStore.getState().pace) : null;
+  const A = film?.reels[0].scene.aspect ?? studio.scene?.aspect ?? 1;
   const [w, h] =
     o.shape === 'reel' ? [1080, 1920]
     : A >= 1 ? [1080, even(1080 / A)]
     : [even(Math.max(1080 * A, 720)), even(Math.max(1080 * A, 720) / A)];
   const { canvas, comp, scene } = await stage(w, h);
   try {
-    const film = document.createElement('canvas');
-    film.width = w;
-    film.height = h;
-    const ctx = film.getContext('2d', { alpha: false })!;
+    const page = document.createElement('canvas');
+    page.width = w;
+    page.height = h;
+    const ctx = page.getContext('2d', { alpha: false })!;
     const captionRoom = o.caption && o.shape === 'reel' ? 150 : 0;
-    const box = o.shape === 'reel' && look.cut && useStore.getState().person ? subjectBox(studio.cropMask) : null;
-    let s = Math.min(h - captionRoom * 2, w / A);
-    let ox = (w - s * A) / 2;
-    let oy = (h - s) / 2;
-    if (box) {
-      // A cut-out person fills the frame by their own width, standing on its bottom edge.
-      s = Math.min((h * (o.caption ? 0.8 : 0.86)) / (1 - box.y0), (w * 1.04) / ((box.x1 - box.x0) * A), (w / A) * 1.6);
-      ox = w / 2 - ((box.x0 + box.x1) / 2) * A * s;
-      oy = box.y1 > 0.97 ? h - s + 4 : h / 2 - ((box.y0 + box.y1) / 2) * s;
-    }
-    const base: View = { s, ox, oy };
+    const person = useStore.getState().person;
+    const place = (A: number, mask: HTMLCanvasElement | null): { view: View; top: number } => {
+      const box = o.shape === 'reel' && look.cut && mask ? subjectBox(mask) : null;
+      let s = Math.min(h - captionRoom * 2, w / A);
+      let ox = (w - s * A) / 2;
+      let oy = (h - s) / 2;
+      if (box) {
+        // A cut-out person fills the frame by their own width, standing on its bottom edge.
+        s = Math.min((h * (o.caption ? 0.8 : 0.86)) / (1 - box.y0), (w * 1.04) / ((box.x1 - box.x0) * A), (w / A) * 1.6);
+        ox = w / 2 - ((box.x0 + box.x1) / 2) * A * s;
+        oy = box.y1 > 0.97 ? h - s + 4 : h / 2 - ((box.y0 + box.y1) / 2) * s;
+      }
+      return { view: { s, ox, oy }, top: oy + (box?.y0 ?? 0) * s };
+    };
+    const places = film ? film.reels.map((r) => place(r.scene.aspect, r.mask)) : [place(A, person ? studio.cropMask : null)];
+    const top = Math.min(...places.map((p) => p.top));
     const fps = 30;
-    const total = scene.duration + growTime(look) + 2.2;
+    const total = film?.total ?? scene.duration + growTime(look) + 2.2;
     const frames = Math.ceil(total * fps);
     const light = parseInt(look.bg.slice(1, 3), 16) > 128;
     await document.fonts.load('400 60px "Caveat Brush"').catch(() => []);
@@ -190,11 +250,16 @@ export async function renderVideo(o: VideoOptions): Promise<Blob> {
       ctx.fillRect(0, 0, w, h);
       // Once the picture is finished, lean in very slightly so the ending never freezes.
       const t = i / fps;
-      const p = Math.max(0, (t - scene.duration) / (total - scene.duration));
+      const p = film ? film.ending(t) : Math.max(0, (t - scene.duration) / (total - scene.duration));
       const k = 1 + 0.035 * p * p * (3 - 2 * p);
-      const fx = base.ox + look.focus[0] * A * s;
-      const fy = base.oy + look.focus[1] * s;
-      comp.draw(look, k === 1 ? base : { s: s * k, ox: fx + (base.ox - fx) * k, oy: fy + (base.oy - fy) * k }, t);
+      const lean = (v: View, A: number, focus: [number, number]): View => {
+        if (k === 1) return v;
+        const fx = v.ox + focus[0] * A * v.s;
+        const fy = v.oy + focus[1] * v.s;
+        return { s: v.s * k, ox: fx + (v.ox - fx) * k, oy: fy + (v.oy - fy) * k };
+      };
+      if (film) film.draw(comp, look, (n) => lean(places[n].view, film.reels[n].scene.aspect, film.reels[n].focus), t);
+      else comp.draw(look, lean(places[0].view, A, look.focus), t);
       ctx.drawImage(canvas, 0, 0);
       if (o.caption) {
         let size = Math.round(w * 0.085);
@@ -207,7 +272,7 @@ export async function renderVideo(o: VideoOptions): Promise<Blob> {
         ctx.strokeStyle = look.bg;
         ctx.fillStyle = light ? '#1f1815' : '#f6f1ea';
         // Reel apps cover the very top, so the caption sits a little lower.
-        const y = o.shape === 'reel' ? Math.max(h * 0.12, oy + (box?.y0 ?? 0) * s - size * 0.8) : size * 1.7;
+        const y = o.shape === 'reel' ? Math.max(h * 0.12, top - size * 0.8) : size * 1.7;
         ctx.strokeText(o.caption, w / 2, y);
         ctx.fillText(o.caption, w / 2, y);
       }
@@ -217,11 +282,11 @@ export async function renderVideo(o: VideoOptions): Promise<Blob> {
     const codec = 'VideoEncoder' in window
       ? await mb.getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width: w, height: h })
       : null;
-    if (!codec) return await recordLive(film, paint, frames, fps, o);
+    if (!codec) return await recordLive(page, paint, frames, fps, o);
 
     const target = new mb.BufferTarget();
     const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
-    const src = new mb.CanvasSource(film, { codec, bitrate: 14_000_000 });
+    const src = new mb.CanvasSource(page, { codec, bitrate: total > 20 ? 10_000_000 : 14_000_000 });
     output.addVideoTrack(src, { frameRate: fps });
     await output.start();
     for (let i = 0; i < frames; i++) {
@@ -269,7 +334,7 @@ async function recordLive(film: HTMLCanvasElement, paint: (i: number) => void, f
   return new Blob(parts, { type: rec.mimeType.split(';')[0] });
 }
 
-export function fileName(blob: Blob) {
+function fileName(blob: Blob) {
   const ext = blob.type.split('/')[1].replace('jpeg', 'jpg');
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');

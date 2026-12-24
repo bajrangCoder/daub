@@ -155,6 +155,7 @@ function Hint() {
 function Transport() {
   const playing = useStore((s) => s.playing);
   const rub = useStore((s) => s.rub);
+  const film = useStore((s) => s.film);
   const zoomed = useStore((s) => s.zoomed);
   const range = useRef<HTMLInputElement>(null);
   const { ui } = useStore.getState();
@@ -189,7 +190,7 @@ function Transport() {
       />
       {zoomed ? (
         <button type="button" className="quiet" onClick={() => studio.resetView()}>See it all</button>
-      ) : (
+      ) : !film && (
         <button type="button" className="quiet" onClick={() => ui({ rub: true, panel: 'looks' })}><Fingerprint /> Paint it yourself</button>
       )}
     </div>

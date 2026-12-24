@@ -4,6 +4,9 @@ import { WebGPUGfx, getDevice } from './webgpu';
 
 export type Backend = 'webgpu' | 'webgl2';
 
+/** 18 x vec4, see the U block in shaders.ts. */
+export const UNIFORM_BYTES = 288;
+
 export interface Pass {
   /** `layer` is the offscreen picture that finished strokes collect in. */
   target: 'layer' | 'screen';
@@ -21,6 +24,8 @@ export interface Gfx {
   readonly maxSize: number;
   resize(w: number, h: number): void;
   setInstances(data: ArrayBuffer, capacity?: number): void;
+  /** Where the instances fly from, or null when nothing flies. */
+  setOrigin(data: ArrayBuffer | null): void;
   patchInstances(first: number, data: Uint32Array<ArrayBuffer>): void;
   setAtlas(a: Atlas): void;
   /** `mask` is white where the person is; null means no cut-out. */

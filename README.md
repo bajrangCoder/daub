@@ -1,28 +1,36 @@
 # Daub
 
-Turn a photo into a painting that paints itself, or into a portrait made of up to 1.5 million words.
+![A heart, half painted in petals and half written in “I love you”](public/og.jpg)
+
+Turn a photo into a painting that paints itself, or into a portrait made of up to 1.5 million words. Join several photos into one film, print a letter as a gift, or make a phone wallpaper.
+
+**Private by design.** Everything runs in your browser. Photos are never uploaded, and there is no account and no tracking.
+
+## Run it
 
 ```bash
 npm install
 npm run dev
 ```
 
-Everything runs in the browser. Photos never leave the device.
+Needs a recent Node.js. Opens in any browser with WebGPU or WebGL2.
 
 ## What it does
 
 - **Twenty looks**: twelve painted (Petals, Oil, Pencil, Blossom, Palette knife, Pop art...) and eight written in your own words, in any language or emoji (Handwritten, Neon, Newsprint, Confetti...).
+- **Photo film**: two to eight photos in one film. The strokes of each picture fly off and form the next.
 - **Gift**: a whole letter, up to 4,000 characters, written across the portrait in reading order, with a name and a small line under it. Five papers.
 - **Background**: one button keeps the whole photo or only the person. The choice sticks.
 - **Cut-out brush**: paint to keep or remove parts. It stops at edges, and works on pets and objects too.
-- **Film**: every look opens close on the face and pulls back as the picture fills in.
+- **Animation**: every look opens close on the face and pulls back as the picture fills in.
 - **Touch**: drag to stir the paint, pinch or double-tap to zoom, hold to see the photo, or rub to paint it yourself.
 - **Camera**: the live picture is already painted before you press the shutter.
-- **Save**: a 1080 x 1920 film with an optional caption, a picture up to 8192 px (4096 on phones), a round profile pic, or a print: A4, A3 or 8 x 10 in, as a PDF at exact size or a JPG.
+- **Save**: a 1080 x 1920 film with an optional caption, a picture up to 8192 px (4096 on phones), a phone wallpaper with room for the clock, a round profile pic, or a print: A4, A3 or 8 x 10 in, as a PDF at exact size or a JPG.
+- **Share**: on phones, send the result straight to Instagram, WhatsApp or any other app from the share menu.
 
 Colour, detail, background and film length are under Adjust. Everything else is one level down, under Fine-tune.
 
-Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop a photo anywhere.
+Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop photos anywhere.
 
 ## How it works
 
@@ -39,9 +47,10 @@ Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop a photo anywhere.
 | `src/state/settings.ts` | The looks. Add one here and it shows up everywhere |
 | `src/engine/compositor.ts` | Camera moves; keeps finished strokes in a layer, so a frame only draws strokes that are moving |
 | `src/engine/studio.ts` | Playback, view, gestures, camera |
+| `src/engine/film.ts` | Photo films: the timeline, and pairing the strokes of two pictures |
 | `src/engine/maskbrush.ts` | The cut-out brush |
 | `src/engine/poster.ts` | Gift page layout, PDF and print density |
-| `src/engine/export.ts` | Stills, prints and video |
+| `src/engine/export.ts` | Pictures, wallpapers, prints and video |
 
 WebGPU is used when available. Otherwise, or if the GPU is lost, it uses WebGL2. Force WebGL2 with `?renderer=webgl`.
 
@@ -52,3 +61,11 @@ The camera needs HTTPS or `localhost`, so to try it on a phone, serve it over HT
 `npm run build` writes a static site to `dist`. Link previews need the full address: Vercel, Netlify and Cloudflare Pages provide it by themselves, elsewhere build with `SITE_URL=https://your.site npm run build`.
 
 The sample is `public/samples/portrait.jpg` with its cut-out in `portrait-mask.png`. Replace both together.
+
+## Licence
+
+The code is under the [MIT licence](LICENSE). The sample photo is not covered by it.
+
+---
+
+Made with ♥ by [Raunak](https://github.com/bajrangCoder)

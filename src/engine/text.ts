@@ -6,10 +6,10 @@ const MAX_PHRASES = 20;
 const MAX_PAGES = 240;
 
 /** tile: phrases repeated to a common width. flow: short phrases. rows: the text exactly as written. */
-export type TextKind = 'tile' | 'flow' | 'rows';
+type TextKind = 'tile' | 'flow' | 'rows';
 
 /** Commas and new lines separate phrases; long ones are broken so every tile stays readable. */
-export function splitPhrases(text: string, max = MAX_PHRASES): string[] {
+function splitPhrases(text: string, max = MAX_PHRASES): string[] {
   const out: string[] = [];
   for (const raw of text.split(/[\n,،、.!?;:।。]+/)) {
     let line = '';
@@ -25,7 +25,7 @@ export function splitPhrases(text: string, max = MAX_PHRASES): string[] {
 }
 
 /** Every word in reading order. Scripts without spaces are split where a reader would. */
-export function letterWords(text: string): string[] {
+function letterWords(text: string): string[] {
   const out: string[] = [];
   for (const w of text.trim().split(/\s+/)) {
     if (!w) continue;
@@ -38,7 +38,7 @@ export function letterWords(text: string): string[] {
   return out;
 }
 
-export interface TextPages {
+interface TextPages {
   key: string;
   width: number;
   height: number;

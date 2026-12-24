@@ -1,4 +1,4 @@
-import type { Gfx, Pass } from './gfx';
+import { UNIFORM_BYTES, type Gfx, type Pass } from './gfx';
 import { WGSL } from './shaders';
 import { STRIDE, type Atlas } from './types';
 
@@ -77,6 +77,17 @@ function shared(device: GPUDevice): Shared {
         { shaderLocation: 4, offset: 24, format: 'unorm8x4' },
         { shaderLocation: 5, offset: 28, format: 'unorm8x4' },
       ],
+    }, {
+      // The same strokes in the picture they are leaving.
+      arrayStride: STRIDE,
+      stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 6, offset: 0, format: 'float32x2' },
+        { shaderLocation: 7, offset: 8, format: 'float32x2' },
+        { shaderLocation: 8, offset: 20, format: 'snorm16x2' },
+        { shaderLocation: 9, offset: 24, format: 'unorm8x4' },
+        { shaderLocation: 10, offset: 28, format: 'unorm8x4' },
+      ],
     }]),
     backdrop: make('vsFull', 'fsBackdrop', [main], false),
     blit: make('vsFull', 'fsBlit', [main, tex], false),
@@ -96,6 +107,7 @@ export class WebGPUGfx implements Gfx {
   private ctx: GPUCanvasContext;
   private ubo: GPUBuffer;
   private vbo: GPUBuffer | null = null;
+  private origin: GPUBuffer | null = null;
   private atlas: GPUTexture;
   private photo: GPUTexture;
   private mask: GPUTexture;
@@ -112,7 +124,7 @@ export class WebGPUGfx implements Gfx {
     this.s = shared(device);
     this.maxSize = device.limits.maxTextureDimension2D;
     ctx.configure({ device, format: this.s.format, alphaMode: 'premultiplied' });
-    this.ubo = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.ubo = device.createBuffer({ size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.atlas = this.texture(1, 1, 1, 1);
     this.photo = this.texture(1, 1, 1, 1);
     this.mask = this.texture(1, 1, 1, 1);
@@ -143,6 +155,14 @@ export class WebGPUGfx implements Gfx {
       this.vbo = this.device.createBuffer({ size, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     }
     this.device.queue.writeBuffer(this.vbo, 0, data);
+  }
+
+  setOrigin(data: ArrayBuffer | null) {
+    this.origin?.destroy();
+    this.origin = null;
+    if (!data) return;
+    this.origin = this.device.createBuffer({ size: Math.max(STRIDE, data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(this.origin, 0, data);
   }
 
   patchInstances(first: number, data: Uint32Array<ArrayBuffer>) {
@@ -224,6 +244,7 @@ export class WebGPUGfx implements Gfx {
       if (p.count > 0 && this.vbo) {
         rp.setPipeline(s.instance);
         rp.setVertexBuffer(0, this.vbo);
+        rp.setVertexBuffer(1, this.origin ?? this.vbo);
         rp.draw(4, p.count, 0, p.first);
       }
     }
@@ -234,6 +255,6 @@ export class WebGPUGfx implements Gfx {
   destroy() {
     this.dead = true;
     this.ctx.unconfigure();
-    for (const r of [this.ubo, this.vbo, this.atlas, this.photo, this.mask, this.layer]) r?.destroy();
+    for (const r of [this.ubo, this.vbo, this.origin, this.atlas, this.photo, this.mask, this.layer]) r?.destroy();
   }
 }
