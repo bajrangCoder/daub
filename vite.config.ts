@@ -30,11 +30,14 @@ function modelFiles(): Plugin {
   };
 }
 
-/** Vercel, Netlify and Cloudflare Pages announce their own address; anywhere else, set SITE_URL. */
+/**
+ * The address link previews point to. Copies on Vercel or Netlify use their own; anywhere else, set
+ * SITE_URL. Cloudflare's CF_PAGES_URL is no use here: it changes with every deploy.
+ */
 function siteUrl(): Plugin {
   const env = process.env;
   const vercel = env.VERCEL_PROJECT_PRODUCTION_URL && `https://${env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  const url = (env.SITE_URL || vercel || env.URL || env.CF_PAGES_URL || '').replace(/\/$/, '');
+  const url = (env.SITE_URL || vercel || env.URL || 'https://daub.bajrangcoder.dev').replace(/\/$/, '');
   return { name: 'site-url', transformIndexHtml: (html) => html.replaceAll('%SITE_URL%', url) };
 }
 
