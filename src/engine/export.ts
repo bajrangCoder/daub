@@ -7,12 +7,14 @@ import type { Film } from './film';
 import { isTouch, studio } from './studio';
 import { FONTS, isLight, lookById } from '../state/settings';
 
-async function stage(w: number, h: number) {
+async function stage(w: number, h: number, film = false) {
   const scene = studio.scene;
   const backend = useStore.getState().backend as Backend | null;
   if (!scene || !scene.count) throw new Error('There is nothing to save yet.');
   const canvas = document.createElement('canvas');
-  const gfx = await createGfx(canvas, backend ?? undefined);
+  // On iPhones a WebGPU canvas read many times in a row keeps returning an old picture, which
+  // turned films into about 6 a second. WebGL2 always hands over the frame just drawn.
+  const gfx = await createGfx(canvas, film ? 'webgl2' : backend ?? undefined);
   const comp = new Compositor(gfx);
   try {
     if (Math.max(w, h) > gfx.maxSize) throw new Error('That size is too big for this device. Pick a smaller one.');
@@ -223,7 +225,7 @@ export async function renderVideo(o: VideoOptions): Promise<Blob> {
     o.shape === 'reel' ? [1080, 1920]
     : A >= 1 ? [1080, even(1080 / A)]
     : [even(Math.max(1080 * A, 720)), even(Math.max(1080 * A, 720) / A)];
-  const { canvas, comp, scene } = await stage(w, h);
+  const { canvas, comp, scene } = await stage(w, h, true);
   try {
     const page = document.createElement('canvas');
     page.width = w;
