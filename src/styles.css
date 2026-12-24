@@ -190,15 +190,28 @@ details > .controls { padding-top: 10px; }
 .sheet header .segments { flex: 0 1 auto; min-width: 0; }
 .sheet-in > * { min-width: 0; }
 @media (max-width: 440px) { .sheet header .segments button { padding: 0 11px; font-size: 15px; } }
-.preview { position: relative; height: min(50dvh, 470px); display: grid; place-items: center; }
-.preview img, .preview video { display: block; max-width: 100%; max-height: min(50dvh, 470px); border-radius: 14px; transition: opacity .25s; background: var(--bg); }
+.sheet-in { --tall: min(56dvh, 520px); }
+.sheet-in[data-open] { --tall: min(42dvh, 380px); }
+.preview { position: relative; height: var(--tall); display: grid; place-items: center; }
+.preview img, .preview video { display: block; max-width: 100%; max-height: var(--tall); border-radius: 14px; transition: opacity .25s; background: var(--bg); }
 .preview[data-clear] img { background: repeating-conic-gradient(#8883 0 25%, #8881 0 50%) 0 0 / 20px 20px; }
 .preview[data-busy] img, .preview[data-busy] video { opacity: .25; }
 .making { position: absolute; display: grid; gap: 12px; justify-items: center; font-weight: 600; }
 progress { width: 180px; height: 6px; accent-color: var(--fg); }
 .error { font-weight: 600; text-align: center; max-width: 30ch; }
 .sheet .say { margin: 0; }
-.sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.tools { display: flex; justify-content: center; gap: 4px; }
+.tools:empty { display: none; }
+.tool { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 190px; min-height: 44px; padding: 0 14px; border-radius: 22px; color: var(--fg-2); font-weight: 600; transition: background .15s, color .15s; }
+.tool svg.lucide { width: 18px; height: 18px; }
+.tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool[aria-expanded=true] { background: var(--raise); color: var(--fg); }
+.tool[data-set] { color: var(--fg); }
+.tool[aria-pressed=true] { background: var(--fg); color: var(--bg); }
+.options { display: grid; gap: 8px; justify-items: center; text-align: center; }
+.options .row, .music .row { justify-content: center; }
+.round { width: 46px; padding: 0; }
+.sheet-actions { display: flex; gap: 8px; }
 .sheet-actions .primary { flex: 1; }
 .hint.small { font-size: 14px; line-height: 1.4; }
 .about h2 { font-size: 20px; font-weight: 650; }
@@ -238,4 +251,28 @@ progress { width: 180px; height: 6px; accent-color: var(--fg); }
   .top .quiet { padding: 0 9px; gap: 6px; }
   .transport .thin:last-child { margin-right: 18px; }
 }
-@media (max-width: 374px) { .quiet svg, .bg .chip svg { display: none; } .primary, .secondary { padding: 0 15px; } }
+@media (max-width: 374px) { .quiet svg, .bg .chip svg { display: none; } .primary, .secondary:not(.round) { padding: 0 15px; } .tool { padding: 0 9px; } }
+
+/* music */
+.music { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; justify-items: center; }
+.music .hint { text-align: center; }
+.music > * { max-width: 100%; }
+.song { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; font-weight: 600; }
+.song span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part, .music .toggle { width: 100%; }
+.part { display: grid; gap: 6px; }
+.wave { position: relative; height: 52px; border-radius: 12px; background: var(--raise); cursor: grab; touch-action: none; }
+.wave:active { cursor: grabbing; }
+.wave svg { display: block; width: 100%; height: 100%; fill: var(--fg); }
+.wave i { position: absolute; top: 0; bottom: 0; min-width: 10px; border-radius: 10px; box-shadow: inset 0 0 0 2px var(--fg); pointer-events: none; }
+.sound { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: #0009; color: #fff; }
+.song small { font-size: inherit; font-weight: 500; color: var(--fg-2); }
+.round { flex: none; }
+@media (max-width: 374px) {
+  .sheet-in { padding: 12px 12px 14px; }
+  .sheet header .segments button { padding: 0 6px; font-size: 13px; }
+  .sheet-actions .primary { padding: 0 8px; }
+  .sheet-actions .primary svg { display: none; }
+  .sheet header { gap: 0; }
+  .tool svg.lucide { display: none; }
+}

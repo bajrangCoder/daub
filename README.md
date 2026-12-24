@@ -26,6 +26,7 @@ Needs a recent Node.js. Opens in any browser with WebGPU or WebGL2.
 - **Touch**: drag to stir the paint, pinch or double-tap to zoom, hold to see the photo, or rub to paint it yourself.
 - **Camera**: the live picture is already painted before you press the shutter.
 - **Save**: a 1080 x 1920 film with an optional caption, a picture up to 8192 px (4096 on phones), a phone wallpaper with room for the clock, a round profile pic, or a print: A4, A3 or 8 x 10 in, as a PDF at exact size or a JPG.
+- **Music**: tap a mood for one of twelve free songs, or use your own, and slide to the part you want. Photo films can change pictures on the beat.
 - **Share**: on phones, send the result straight to Instagram, WhatsApp or any other app from the share menu.
 
 Colour, detail, background and film length are under Adjust. Everything else is one level down, under Fine-tune.
@@ -48,6 +49,7 @@ Shortcuts: Space plays, Cmd/Ctrl+Z undoes, paste or drop photos anywhere.
 | `src/engine/compositor.ts` | Camera moves; keeps finished strokes in a layer, so a frame only draws strokes that are moving |
 | `src/engine/studio.ts` | Playback, view, gestures, camera |
 | `src/engine/film.ts` | Photo films: the timeline, and pairing the strokes of two pictures |
+| `src/engine/music.ts` | Opens a song, finds the beat, and mixes it into the finished video |
 | `src/engine/maskbrush.ts` | The cut-out brush |
 | `src/engine/poster.ts` | Gift page layout, PDF and print density |
 | `src/engine/export.ts` | Pictures, wallpapers, prints and video |
@@ -56,15 +58,11 @@ WebGPU is used when available. Otherwise, or if the GPU is lost, it uses WebGL2.
 
 The camera needs HTTPS or `localhost`, so to try it on a phone, serve it over HTTPS.
 
-## Putting it online
-
-`npm run build` writes a static site to `dist`. Link previews need the full address: Vercel, Netlify and Cloudflare Pages provide it by themselves, elsewhere build with `SITE_URL=https://your.site npm run build`.
-
-The sample is `public/samples/portrait.jpg` with its cut-out in `portrait-mask.png`. Replace both together.
-
 ## Licence
 
 The code is under the [MIT licence](LICENSE). The sample photo is not covered by it.
+
+The songs in `public/music` are by Rafael Krux and Kevin MacLeod, released as [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) on FreePD.com and shortened here.
 
 ---
 

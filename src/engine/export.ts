@@ -181,6 +181,8 @@ export const cardInk = (s: Settings) => (isLight(s.bg) ? (s.ink === 'photo' ? '#
 interface VideoOptions {
   shape: 'reel' | 'art';
   caption: string;
+  /** Beats of the music, for a film of several photos to follow. */
+  beats?: number[];
   onProgress: (p: number) => void;
   signal: AbortSignal;
 }
@@ -205,12 +207,17 @@ function subjectBox(mask: HTMLCanvasElement) {
   return x1 ? { x0: x0 / n, y0: y0 / n, x1: x1 / n, y1: y1 / n } : null;
 }
 
+/** How long the finished video is. */
+export function filmSeconds(film = useStore.getState().film ? studio.film : null) {
+  return film?.total ?? (studio.scene?.duration ?? 0) + growTime(useStore.getState().settings) + 2.2;
+}
+
 const even = (n: number) => Math.round(n / 2) * 2;
 
 /** The painting process as a film: rendered frame by frame, so it never stutters. */
 export async function renderVideo(o: VideoOptions): Promise<Blob> {
   const look = { ...useStore.getState().settings, clear: false };
-  const film: Film | null = useStore.getState().film && studio.film ? studio.film.copy(look, useStore.getState().pace) : null;
+  const film: Film | null = useStore.getState().film && studio.film ? studio.film.copy(look, useStore.getState().pace, o.beats) : null;
   const A = film?.reels[0].scene.aspect ?? studio.scene?.aspect ?? 1;
   const [w, h] =
     o.shape === 'reel' ? [1080, 1920]
@@ -240,7 +247,7 @@ export async function renderVideo(o: VideoOptions): Promise<Blob> {
     const places = film ? film.reels.map((r) => place(r.scene.aspect, r.mask)) : [place(A, person ? studio.cropMask : null)];
     const top = Math.min(...places.map((p) => p.top));
     const fps = 30;
-    const total = film?.total ?? scene.duration + growTime(look) + 2.2;
+    const total = filmSeconds(film);
     const frames = Math.ceil(total * fps);
     const light = parseInt(look.bg.slice(1, 3), 16) > 128;
     await document.fonts.load('400 60px "Caveat Brush"').catch(() => []);

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { PaceId } from '../engine/film';
 import type { Backend } from '../engine/gfx';
+import type { Song } from '../engine/music';
 import type { MaskTool } from '../engine/maskbrush';
 import { FRAME0, LETTERS, LOOKS, lookById, type Frame, type Settings } from './settings';
 
@@ -39,6 +40,11 @@ interface Ui {
   /** Which of them is being edited. */
   shot: number;
   pace: PaceId;
+  /** Music for the film, and where in the song it starts. */
+  song: Song | null;
+  songStart: number;
+  /** Photos of a film change on the beat. */
+  onBeat: boolean;
 }
 
 interface Store extends Snapshot, Ui {
@@ -129,6 +135,9 @@ export const useStore = create<Store>((set, get) => {
     shots: [],
     shot: 0,
     pace: 'easy',
+    song: null,
+    songStart: 0,
+    onBeat: true,
 
     edit: (p) =>
       set((s) => ({

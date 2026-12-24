@@ -61,24 +61,33 @@ export class Film {
   }
 
   /** The same film for another canvas. */
-  copy(look: Settings, pace: PaceId) {
-    return new Film(this.reels, look, pace, this.flights);
+  copy(look: Settings, pace: PaceId, beats?: number[]) {
+    const film = new Film(this.reels, look, pace, this.flights);
+    if (beats?.length) film.retime(look, pace, beats);
+    return film;
   }
 
-  retime(look: Settings, pace: PaceId) {
+  /** With `beats`, strokes lift off on one beat and the next picture lands on another. */
+  retime(look: Settings, pace: PaceId, beats: number[] = []) {
     const p = PACES[pace];
     const open = Math.max(1.5, look.seconds * p.open);
     this.opening = { ...this.reels[0].scene, duration: open };
     this.parts = [];
     let t = 0;
+    /** `len` stretched or trimmed so that it ends on a beat, `early` seconds before it. */
+    const toBeat = (len: number, early = 0) => {
+      const near = beats.map((b) => b - early - t).filter((d) => d > len * 0.6 && d < len + 1);
+      return near.length ? near.reduce((a, b) => (Math.abs(b - len) < Math.abs(a - len) ? b : a)) : len;
+    };
     const add = (kind: Part['kind'], i: number, len: number) => {
       this.parts.push({ kind, i, start: t, end: t + len });
       t += len;
     };
     add('open', 0, open + growTime(look));
     this.reels.forEach((_, i) => {
-      if (i) add('fly', i - 1, p.fly);
-      add('hold', i, i === this.reels.length - 1 ? Math.max(2, p.hold) : p.hold);
+      if (i) add('fly', i - 1, toBeat(p.fly));
+      // The first strokes take a moment to get going, so they start just before the beat.
+      add('hold', i, i === this.reels.length - 1 ? Math.max(2, p.hold) : toBeat(p.hold, p.fly * 0.08));
     });
     this.total = t;
     this.reset();
